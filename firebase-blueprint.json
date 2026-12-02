@@ -1,0 +1,205 @@
+{
+  "entities": {
+    "HomeSettings": {
+      "title": "HomeSettings",
+      "description": "Configuration de la page d'accueil, du diaporama et de l'aide gérée par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "heroTitle": { "type": "string", "maxLength": 120 },
+        "heroSubtitle": { "type": "string", "maxLength": 240 },
+        "helpTitle": { "type": "string", "maxLength": 120 },
+        "helpContent": { "type": "string", "maxLength": 4000 },
+        "publicAppUrl": { "type": "string", "maxLength": 300 },
+        "slides": { "type": "array", "description": "Liste des diapositives (3 à 5 max)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["heroTitle", "heroSubtitle", "slides", "updatedAt"]
+    },
+    "CommerceSettings": {
+      "title": "CommerceSettings",
+      "description": "Réglages des devises, taux manuels et moyens de paiement gérés par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "primaryCurrency": { "type": "string", "enum": ["FCFA", "EUR", "USD"] },
+        "secondaryCurrencies": { "type": "array", "description": "Devises secondaires affichées" },
+        "fcfaPerEur": { "type": "number" },
+        "fcfaPerUsd": { "type": "number" },
+        "paymentMethodsText": { "type": "string", "maxLength": 1500 },
+        "whatsappNumber": { "type": "string", "maxLength": 40 },
+        "paymentNote": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["primaryCurrency", "fcfaPerEur", "fcfaPerUsd", "paymentMethodsText", "whatsappNumber", "updatedAt"]
+    },
+    "Offer": {
+      "title": "Offer",
+      "description": "Offre tarifaire gérée par l'administrateur (CV seul, CV anglais, CV + lettre, etc.).",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "priceLabel": { "type": "string", "maxLength": 40 },
+        "priceAmount": { "type": "number" },
+        "features": { "type": "array", "description": "Liste des avantages inclus" },
+        "active": { "type": "boolean" },
+        "includeWord": { "type": "boolean" },
+        "includeCoverLetter": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "priceLabel", "priceAmount", "active", "updatedAt"]
+    },
+    "CustomTemplate": {
+      "title": "CustomTemplate",
+      "description": "Modèle de CV personnalisé ou étiquette surchargée par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 80 },
+        "category": {
+          "type": "string",
+          "enum": ["Standards", "Ultra pro", "Recommandés", "Demandés", "Tendances"]
+        },
+        "tag": { "type": "string", "maxLength": 40 },
+        "layout": { "type": "string", "maxLength": 40 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "hasPhoto": { "type": "boolean" },
+        "isAts": { "type": "boolean" },
+        "isCustom": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "tag", "layout", "accentColor", "active", "updatedAt"]
+    },
+    "AdminStatus": {
+      "title": "AdminStatus",
+      "description": "Verrou singleton indiquant qu'un unique compte administrateur a été créé.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Compte administrateur unique autorisé à gérer l'application.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserCv": {
+      "title": "UserCv",
+      "description": "CV créé ou sauvegardé par un utilisateur connecté.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "templateId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["locked", "unlocked"] },
+        "offerId": { "type": "string", "maxLength": 64 },
+        "cvData": { "type": "object" },
+        "coverLetter": { "type": "string", "maxLength": 15000 },
+        "atsScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "templateId", "accentColor", "status", "cvData", "createdAt", "updatedAt"]
+    },
+    "PrivateLink": {
+      "title": "PrivateLink",
+      "description": "Lien privé unique non devinable généré par l'administrateur pour un CV client.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 24, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "enum": ["locked", "unlocked"] },
+        "templateId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "offerLabel": { "type": "string", "maxLength": 80 },
+        "priceLabel": { "type": "string", "maxLength": 40 },
+        "cvData": { "type": "object" },
+        "hasPdfFile": { "type": "boolean" },
+        "hasWordFile": { "type": "boolean" },
+        "pdfFileName": { "type": "string", "maxLength": 140 },
+        "wordFileName": { "type": "string", "maxLength": 140 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "clientName", "title", "status", "templateId", "accentColor", "cvData", "createdAt", "updatedAt"]
+    },
+    "UnlockedFile": {
+      "title": "UnlockedFile",
+      "description": "Fichier PDF ou Word original accessible uniquement lorsque le lien privé est déverrouillé.",
+      "type": "object",
+      "properties": {
+        "fileType": { "type": "string", "enum": ["pdf", "word"] },
+        "fileName": { "type": "string", "maxLength": 140 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "storageUrl": { "type": "string", "maxLength": 1000 },
+        "base64Data": { "type": "string", "maxLength": 750000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fileType", "fileName", "mimeType", "updatedAt"]
+    },
+    "PaymentOrder": {
+      "title": "PaymentOrder",
+      "description": "Commande enregistrée lors du déblocage d'un CV client.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cvId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "offerId": { "type": "string", "maxLength": 64 },
+        "offerTitle": { "type": "string", "maxLength": 100 },
+        "priceLabel": { "type": "string", "maxLength": 40 },
+        "method": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cvId", "offerId", "offerTitle", "priceLabel", "method", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/HomeSettings" },
+      "description": "Réglages globaux de l'accueil (home) et des devises/paiement (commerce)."
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Offer" },
+      "description": "Offres et tarifs visibles publiquement et gérés par l'admin."
+    },
+    "/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/CustomTemplate" },
+      "description": "Modèles ajoutés ou étiquettes modifiées par l'admin."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminStatus" },
+      "description": "Verrou d'initialisation de l'unique compte admin (document status)."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Enregistrement privé de l'unique administrateur."
+    },
+    "/userCvs/{cvId}": {
+      "schema": { "$ref": "#/entities/UserCv" },
+      "description": "CV sauvegardés par les clients connectés."
+    },
+    "/privateLinks/{token}": {
+      "schema": { "$ref": "#/entities/PrivateLink" },
+      "description": "Liens privés générés par l'admin pour chaque client."
+    },
+    "/privateLinks/{token}/unlockedFiles/{fileType}": {
+      "schema": { "$ref": "#/entities/UnlockedFile" },
+      "description": "Fichiers PDF et Word téléchargeables uniquement après déverrouillage admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PaymentOrder" },
+      "description": "Commandes de déblocage client."
+    }
+  }
+}

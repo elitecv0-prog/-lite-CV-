@@ -1,0 +1,685 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Menu,
+  Search,
+  Shield,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { AdminDashboard } from './components/AdminDashboard';
+import { CvWorkspace, DRAFT_STORAGE_KEY } from './components/CvWorkspace';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { HomeView } from './components/HomeView';
+import {
+  AccountModal,
+  HelpModal,
+  ImportCvModal,
+  InstallModal,
+  PricingModal,
+  ShareAppModal,
+} from './components/Modals';
+import { PrivateLinkView } from './components/PrivateLinkView';
+import {
+  BUILTIN_TEMPLATES,
+  DEFAULT_COMMERCE_SETTINGS,
+  DEFAULT_HOME_SETTINGS,
+  DEFAULT_OFFERS,
+  EMPTY_CV_DATA,
+} from './data/templates';
+import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
+import { consumeGoogleRedirectResult } from './lib/auth';
+import { sanitizeCvForFirestore } from './lib/exportCv';
+import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import {
+  CommerceSettings,
+  CvData,
+  CvTemplate,
+  HomeSettings,
+  OfferItem,
+  UserCvDoc,
+} from './types/cv';
+
+function getInitialRoute(): { privateToken: string | null; isAdminRoute: boolean } {
+  const params = new URLSearchParams(window.location.search);
+  const cv = params.get('cv');
+  const adminParam = params.get('admin');
+  const hashAdmin = window.location.hash === '#/admin';
+  return {
+    privateToken: cv && cv.length >= 24 ? cv : null,
+    isAdminRoute: adminParam === '1' || hashAdmin,
+  };
+}
+
+export default function App() {
+  const initialRoute = useMemo(() => getInitialRoute(), []);
+  const [privateToken] = useState<string | null>(initialRoute.privateToken);
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(initialRoute.isAdminRoute);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authRedirectError, setAuthRedirectError] = useState<string>('');
+  const [publicAppUrl, setPublicAppUrl] = useState<string>(() =>
+    window.location.origin.replace('ais-dev-', 'ais-pre-')
+  );
+
+  const [homeSettings, setHomeSettings] = useState<HomeSettings>(DEFAULT_HOME_SETTINGS);
+  const [commerceSettings, setCommerceSettings] = useState<CommerceSettings>(
+    DEFAULT_COMMERCE_SETTINGS
+  );
+  const [offers, setOffers] = useState<OfferItem[]>(DEFAULT_OFFERS);
+  const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
+  const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(BUILTIN_TEMPLATES[0].id);
+
+  // Active client CV workspace state
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceCvData, setWorkspaceCvData] = useState<CvData>(EMPTY_CV_DATA);
+  const [workspaceSavedId, setWorkspaceSavedId] = useState<string | null>(null);
+  const [workspaceUnlocked, setWorkspaceUnlocked] = useState(false);
+  const [workspaceCoverLetter, setWorkspaceCoverLetter] = useState('');
+
+  // Modals & Menu
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const isOnline = useOnlineStatus();
+
+  // Merge built-in templates with Firestore overrides / custom templates
+  const allTemplates: CvTemplate[] = useMemo(() => {
+    const mergedBuiltins = BUILTIN_TEMPLATES.map((tpl) =>
+      customTemplatesMap[tpl.id] ? { ...tpl, ...customTemplatesMap[tpl.id] } : tpl
+    );
+    const builtinIds = new Set(BUILTIN_TEMPLATES.map((t) => t.id));
+    const extras = Object.values(customTemplatesMap).filter((t) => !builtinIds.has(t.id));
+    return [...extras, ...mergedBuiltins];
+  }, [customTemplatesMap]);
+
+  // Listen to URL hash changes for #/admin
+  useEffect(() => {
+    const onHashChange = () => {
+      setIsAdminRoute(window.location.hash === '#/admin');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Fetch public HTTPS URL from server
+  useEffect(() => {
+    fetch('/api/config/public-url')
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.publicUrl) setPublicAppUrl(d.publicUrl);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Auth listener & Google redirect result handler
+  useEffect(() => {
+    void consumeGoogleRedirectResult().then(({ error }) => {
+      if (error) {
+        setAuthRedirectError(error);
+      }
+    });
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      if (u) setAuthRedirectError('');
+    });
+    return () => unsub();
+  }, []);
+
+  // Public Firestore listeners: homeSettings, offers, templates
+  useEffect(() => {
+    const unsubSettings = onSnapshot(
+      doc(db, 'settings', 'home'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<HomeSettings>;
+          setHomeSettings({
+            ...DEFAULT_HOME_SETTINGS,
+            ...data,
+            slides:
+              Array.isArray(data.slides) && data.slides.length > 0
+                ? data.slides
+                : DEFAULT_HOME_SETTINGS.slides,
+          });
+        }
+      },
+      () => {}
+    );
+
+    const unsubCommerce = onSnapshot(
+      doc(db, 'settings', 'commerce'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<CommerceSettings>;
+          setCommerceSettings({
+            ...DEFAULT_COMMERCE_SETTINGS,
+            ...data,
+            secondaryCurrencies: Array.isArray(data.secondaryCurrencies)
+              ? data.secondaryCurrencies
+              : [],
+          });
+        }
+      },
+      () => {}
+    );
+
+    const unsubOffers = onSnapshot(
+      collection(db, 'offers'),
+      (snap) => {
+        if (!snap.empty) {
+          const list = snap.docs
+            .map((d) => ({ ...(d.data() as Omit<OfferItem, 'id'>), id: d.id }))
+            .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+          setOffers(list);
+        }
+      },
+      () => {}
+    );
+
+    const unsubTemplates = onSnapshot(
+      collection(db, 'templates'),
+      (snap) => {
+        const map: Record<string, CvTemplate> = {};
+        snap.docs.forEach((d) => {
+          map[d.id] = { ...(d.data() as Omit<CvTemplate, 'id'>), id: d.id };
+        });
+        setCustomTemplatesMap(map);
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubSettings();
+      unsubCommerce();
+      unsubOffers();
+      unsubTemplates();
+    };
+  }, []);
+
+  // Signed-in user's saved CVs
+  useEffect(() => {
+    if (!user) {
+      setSavedCvs([]);
+      return;
+    }
+    const q = query(collection(db, 'userCvs'), where('userId', '==', user.uid));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          ...(d.data() as Omit<UserCvDoc, 'id'>),
+          id: d.id,
+        }));
+        setSavedCvs(list);
+        if (workspaceSavedId) {
+          const activeDoc = list.find((d) => d.id === workspaceSavedId);
+          if (activeDoc) {
+            setWorkspaceUnlocked(activeDoc.status === 'unlocked');
+          }
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'userCvs');
+      }
+    );
+    return () => unsub();
+  }, [user, workspaceSavedId]);
+
+  const handleSaveUserCv = async (payload: {
+    id?: string | null;
+    title: string;
+    templateId: string;
+    accentColor: string;
+    cvData: CvData;
+    coverLetter?: string;
+    atsScore?: number;
+    offerId?: string;
+  }): Promise<string | null> => {
+    if (!user) return null;
+    const cleanCv = sanitizeCvForFirestore(payload.cvData);
+    try {
+      if (payload.id) {
+        await updateDoc(doc(db, 'userCvs', payload.id), {
+          title: payload.title,
+          templateId: payload.templateId,
+          accentColor: payload.accentColor,
+          cvData: cleanCv,
+          ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
+          ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
+          ...(payload.offerId ? { offerId: payload.offerId } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        return payload.id;
+      }
+      const created = await addDoc(collection(db, 'userCvs'), {
+        userId: user.uid,
+        title: payload.title,
+        templateId: payload.templateId,
+        accentColor: payload.accentColor,
+        status: 'locked',
+        cvData: cleanCv,
+        ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
+        ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
+        ...(payload.offerId ? { offerId: payload.offerId } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return created.id;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'userCvs');
+    }
+  };
+
+  const handleDeleteSavedCv = async (id: string) => {
+    try {
+      await deleteDoc(doc(db, 'userCvs', id));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `userCvs/${id}`);
+    }
+  };
+
+  const handleOpenTemplate = (tpl: CvTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setWorkspaceCvData({ ...EMPTY_CV_DATA });
+    setWorkspaceSavedId(null);
+    setWorkspaceUnlocked(false);
+    setWorkspaceCoverLetter('');
+    setWorkspaceOpen(true);
+  };
+
+  const handleImportedCv = (importedData: CvData) => {
+    setWorkspaceCvData(importedData);
+    setWorkspaceSavedId(null);
+    setWorkspaceUnlocked(false);
+    setWorkspaceCoverLetter('');
+    setWorkspaceOpen(true);
+  };
+
+  const handleOpenSavedCv = (cvDoc: UserCvDoc) => {
+    setSelectedTemplateId(cvDoc.templateId);
+    setWorkspaceCvData(cvDoc.cvData);
+    setWorkspaceSavedId(cvDoc.id);
+    setWorkspaceUnlocked(cvDoc.status === 'unlocked');
+    setWorkspaceCoverLetter(cvDoc.coverLetter || '');
+    setWorkspaceOpen(true);
+  };
+
+  const effectivePublicUrl = (homeSettings.publicAppUrl || publicAppUrl)
+    .trim()
+    .replace(/\/+$/, '')
+    .replace('ais-dev-', 'ais-pre-');
+
+  // 1. PRIVATE LINK DIRECT ROUTE (?cv=token)
+  if (privateToken) {
+    return (
+      <ErrorBoundary>
+        <PrivateLinkView
+          token={privateToken}
+          templates={allTemplates}
+          commerce={commerceSettings}
+          user={user}
+          onOpenAccount={() => setAccountOpen(true)}
+        />
+        <AccountModal
+          open={accountOpen}
+          user={user}
+          savedCvs={savedCvs}
+          initialAuthError={authRedirectError}
+          onClose={() => setAccountOpen(false)}
+          onOpenSavedCv={handleOpenSavedCv}
+          onDeleteSavedCv={handleDeleteSavedCv}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  // 2. ADMIN ROUTE (#/admin or ?admin=1)
+  if (isAdminRoute) {
+    return (
+      <ErrorBoundary>
+        <AdminDashboard
+          user={user}
+          publicAppUrl={effectivePublicUrl}
+          settings={homeSettings}
+          commerce={commerceSettings}
+          templates={allTemplates}
+          offers={offers}
+          onBackPublic={() => {
+            window.location.hash = '';
+            setIsAdminRoute(false);
+          }}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  const activeTemplate =
+    allTemplates.find((t) => t.id === selectedTemplateId) || allTemplates[0];
+
+  return (
+    <ErrorBoundary>
+      <div className="min-h-screen bg-slate-50 text-slate-900 overflow-x-clip">
+        {/* TOP HEADER (Logo, Search, Account, Menu + always-visible nav bar) */}
+        <header className="bg-white border-b border-slate-200">
+          <div className="max-w-[1200px] mx-auto px-4 pt-2.5 pb-2 flex items-center justify-between gap-3">
+            {/* Logo */}
+            <button
+              type="button"
+              onClick={() => setWorkspaceOpen(false)}
+              className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 font-display flex items-center gap-2"
+            >
+              <span className="w-7 h-7 rounded-lg bg-blue-700 text-white text-xs font-extrabold flex items-center justify-center">
+                EC
+              </span>
+              <span>Elite CV</span>
+            </button>
+
+            {/* Search */}
+            <div className="flex-1 min-w-0 max-w-md relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (workspaceOpen) setWorkspaceOpen(false);
+                }}
+                placeholder="Rechercher un modèle (ATS, photo...)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            {/* Account & Menu */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAccountOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+              >
+                <UserIcon className="w-4 h-4 text-blue-700" />
+                <span className="hidden sm:inline">{user ? 'Mon compte' : 'Compte'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMenuOpen(true)}
+                aria-label="Menu"
+                className="inline-flex items-center justify-center rounded-xl border border-slate-200 p-2 text-slate-700 hover:bg-slate-50 min-w-[40px] min-h-[40px]"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Always-visible links bar: Modèles, Tarifs, Importer mon CV, Aide */}
+          <nav className="max-w-[1200px] mx-auto px-4 pb-2 flex items-center gap-5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-1.5 text-xs font-semibold text-slate-600">
+            <button
+              type="button"
+              onClick={() => setWorkspaceOpen(false)}
+              className={`whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors ${
+                !workspaceOpen ? 'text-blue-700' : ''
+              }`}
+            >
+              Modèles
+            </button>
+            <button
+              type="button"
+              onClick={() => setPricingOpen(true)}
+              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+            >
+              Tarifs
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+            >
+              Importer mon CV
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+            >
+              Aide
+            </button>
+          </nav>
+        </header>
+
+        {/* MAIN CONTENT: HOME OR CV WORKSPACE */}
+        {workspaceOpen ? (
+          <CvWorkspace
+            initialCv={workspaceCvData}
+            initialTemplate={activeTemplate}
+            templates={allTemplates}
+            offers={offers}
+            commerce={commerceSettings}
+            user={user}
+            savedCvId={workspaceSavedId}
+            initialUnlocked={workspaceUnlocked}
+            initialCoverLetter={workspaceCoverLetter}
+            onBackHome={() => setWorkspaceOpen(false)}
+            onOpenImport={() => setImportOpen(true)}
+            onOpenAccount={() => setAccountOpen(true)}
+            onSaveUserCv={handleSaveUserCv}
+          />
+        ) : (
+          <HomeView
+            settings={homeSettings}
+            templates={allTemplates}
+            selectedTemplateId={selectedTemplateId}
+            searchQuery={searchQuery}
+            publicAppUrl={effectivePublicUrl}
+            whatsappNumber={commerceSettings.whatsappNumber}
+            onSelectTemplate={(id) => setSelectedTemplateId(id)}
+            onStartWithTemplate={handleOpenTemplate}
+            onOpenPricing={() => setPricingOpen(true)}
+            onOpenImport={() => setImportOpen(true)}
+            onOpenHelp={() => setHelpOpen(true)}
+            onOpenShare={() => setShareOpen(true)}
+            onOpenInstall={() => {
+              if (isInstallable) {
+                void install();
+              } else {
+                setInstallOpen(true);
+              }
+            }}
+            showInstallButton={!isInstalled}
+          />
+        )}
+
+        {/* MENU DRAWER */}
+        {menuOpen && (
+          <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
+            <div className="w-72 bg-white h-full p-5 flex flex-col justify-between shadow-xl">
+              <div>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <span className="font-bold text-slate-900 font-display">Menu Elite CV</span>
+                  <button
+                    type="button"
+                    onClick={() => setMenuOpen(false)}
+                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="mt-4 space-y-1.5 text-sm font-semibold text-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceOpen(false);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    Modèles de CV ({allTemplates.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    Importer mon CV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPricingOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    Tarifs & Offres
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    {user ? 'Mon compte & Mes CV' : 'Connexion client'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    Partager l’application
+                  </button>
+                  {!isInstalled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        if (isInstallable) {
+                          void install();
+                        } else {
+                          setInstallOpen(true);
+                        }
+                      }}
+                      className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50 text-blue-700"
+                    >
+                      Installer l’application
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHelpOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                  >
+                    Aide
+                  </button>
+                </div>
+              </div>
+
+              {/* Discreet Admin Login Entry only */}
+              <div className="border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    window.location.hash = '#/admin';
+                    setIsAdminRoute(true);
+                  }}
+                  className="w-full inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-50"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  Connexion Administration
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODALS */}
+        <PricingModal
+          open={pricingOpen}
+          offers={offers}
+          commerce={commerceSettings}
+          onClose={() => setPricingOpen(false)}
+          onChooseOffer={() => handleOpenTemplate(activeTemplate)}
+        />
+
+        <HelpModal
+          open={helpOpen}
+          settings={homeSettings}
+          onClose={() => setHelpOpen(false)}
+        />
+
+        <ImportCvModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          onImported={handleImportedCv}
+        />
+
+        <AccountModal
+          open={accountOpen}
+          user={user}
+          savedCvs={savedCvs}
+          initialAuthError={authRedirectError}
+          onClose={() => setAccountOpen(false)}
+          onOpenSavedCv={handleOpenSavedCv}
+          onDeleteSavedCv={handleDeleteSavedCv}
+        />
+
+        <ShareAppModal
+          open={shareOpen}
+          publicUrl={effectivePublicUrl}
+          onClose={() => setShareOpen(false)}
+        />
+
+        <InstallModal
+          open={installOpen}
+          isIOS={isIOS}
+          isInstallable={isInstallable}
+          onTriggerNativeInstall={install}
+          onClose={() => setInstallOpen(false)}
+        />
+
+        {/* OFFLINE BANNER */}
+        {!isOnline && (
+          <div className="fixed top-3 right-3 z-50 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-md">
+            Mode hors ligne — Données en cache
+          </div>
+        )}
+      </div>
+    </ErrorBoundary>
+  );
+}

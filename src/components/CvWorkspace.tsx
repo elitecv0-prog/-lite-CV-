@@ -1,0 +1,2215 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Award,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  FileText,
+  FileUp,
+  Loader2,
+  Lock,
+  MessageCircle,
+  MessageSquare,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { User } from 'firebase/auth';
+import { ACCENT_PALETTE } from '../data/templates';
+import { layoutToDocxMeta } from '../lib/cvDensity';
+import { downloadCvAsPdf, downloadCvAsWord, sanitizeCvForFirestore } from '../lib/exportCv';
+import {
+  LANGUAGE_LEVEL_OPTIONS,
+  LANGUAGE_SUGGESTIONS,
+  LanguageEntry,
+  buildLanguageRowsFromCv,
+  formatLanguageEntry,
+} from '../lib/languageUtils';
+import { buildWhatsAppUrl, getOfferPriceDisplay } from '../lib/pricing';
+import {
+  AtsReport,
+  CommerceSettings,
+  CvData,
+  CvFontFamily,
+  CvTemplate,
+  InterviewFeedback,
+  InterviewQuestion,
+  OfferItem,
+} from '../types/cv';
+import { CvRenderer } from './CvRenderer';
+
+export const DRAFT_STORAGE_KEY = 'elite_cv_draft_v1';
+
+interface CvWorkspaceProps {
+  initialCv: CvData;
+  initialTemplate: CvTemplate;
+  templates: CvTemplate[];
+  offers: OfferItem[];
+  commerce: CommerceSettings;
+  user: User | null;
+  savedCvId?: string | null;
+  initialUnlocked?: boolean;
+  initialCoverLetter?: string;
+  onBackHome: () => void;
+  onOpenImport: () => void;
+  onOpenAccount: () => void;
+  onSaveUserCv: (payload: {
+    id?: string | null;
+    title: string;
+    templateId: string;
+    accentColor: string;
+    cvData: CvData;
+    coverLetter?: string;
+    atsScore?: number;
+    offerId?: string;
+  }) => Promise<string | null>;
+}
+
+const STEP_TITLES = [
+  'Informations personnelles',
+  'Profil professionnel',
+  'Expériences professionnelles',
+  'Formations et diplômes',
+  'Compétences',
+  'Langues',
+  'Certifications',
+  'Projets et réalisations',
+  "Centres d'intérêt (facultatif)",
+  'Design',
+  'Terminer : aperçu final',
+] as const;
+
+const FONT_OPTIONS: { id: CvFontFamily; label: string; hint: string }[] = [
+  { id: 'sans', label: 'Moderne Sans', hint: 'Claire et lisible (ATS)' },
+  { id: 'serif', label: 'Classique Serif', hint: 'Élégante et éditoriale' },
+  { id: 'display', label: 'Structurée Pro', hint: 'Titres affirmés' },
+];
+
+type AiSubTab = 'adapt' | 'ats' | 'interview';
+
+export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
+  initialCv,
+  initialTemplate,
+  templates,
+  offers,
+  commerce,
+  user,
+  savedCvId,
+  initialUnlocked = false,
+  initialCoverLetter = '',
+  onBackHome,
+  onOpenImport,
+  onOpenAccount,
+  onSaveUserCv,
+}) => {
+  const [cv, setCv] = useState<CvData>(initialCv);
+  const [templateId, setTemplateId] = useState<string>(initialTemplate.id);
+  const [accentColor, setAccentColor] = useState<string>(initialTemplate.accentColor);
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(initialUnlocked);
+  const [currentCvId, setCurrentCvId] = useState<string | null>(savedCvId || null);
+  const [stepIndex, setStepIndex] = useState<number>(0);
+  const [languageRows, setLanguageRows] = useState<LanguageEntry[]>(() =>
+    buildLanguageRowsFromCv(initialCv.languages)
+  );
+
+  const [saving, setSaving] = useState(false);
+  const [saveNotice, setSaveNotice] = useState('');
+  const [exporting, setExporting] = useState<'pdf' | 'word' | null>(null);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+
+  // Payment & Offer state
+  const activeOffers = offers.filter((o) => o.active);
+  const [selectedOfferId, setSelectedOfferId] = useState<string>(activeOffers[0]?.id || '');
+  const [showPaymentBox, setShowPaymentBox] = useState<boolean>(false);
+
+  // AI Improve button state
+  const [improvingKey, setImprovingKey] = useState<string | null>(null);
+  const [improveError, setImproveError] = useState<string>('');
+
+  // AI & ATS Suite state (Step 11 / drawer)
+  const [showAiSuite, setShowAiSuite] = useState(false);
+  const [aiTab, setAiTab] = useState<AiSubTab>('adapt');
+  const [jobOffer, setJobOffer] = useState('');
+  const [coverLetter, setCoverLetter] = useState(initialCoverLetter);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [adaptSummary, setAdaptSummary] = useState('');
+  const [matchedKw, setMatchedKw] = useState<string[]>([]);
+  const [missingKw, setMissingKw] = useState<string[]>([]);
+  const [atsReport, setAtsReport] = useState<AtsReport | null>(null);
+  const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
+  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
+  const [practiceAnswer, setPracticeAnswer] = useState('');
+  const [practiceFeedback, setPracticeFeedback] = useState<Record<string, InterviewFeedback>>({});
+
+  const previewRef = useRef<HTMLDivElement | null>(null);
+  const paymentBoxRef = useRef<HTMLDivElement | null>(null);
+
+  // Sync if initialCv / savedCvId / initialUnlocked updates (e.g. after Import or real-time unlock)
+  useEffect(() => {
+    setCv(initialCv);
+    setLanguageRows(buildLanguageRowsFromCv(initialCv.languages));
+  }, [initialCv]);
+
+  useEffect(() => {
+    setTemplateId(initialTemplate.id);
+    setAccentColor(initialTemplate.accentColor);
+  }, [initialTemplate.id, initialTemplate.accentColor]);
+
+  useEffect(() => {
+    setIsUnlocked(initialUnlocked);
+  }, [initialUnlocked]);
+
+  useEffect(() => {
+    setCurrentCvId(savedCvId || null);
+  }, [savedCvId]);
+
+  useEffect(() => {
+    setCoverLetter(initialCoverLetter);
+  }, [initialCoverLetter]);
+
+  useEffect(() => {
+    if (!selectedOfferId && activeOffers[0]) {
+      setSelectedOfferId(activeOffers[0].id);
+    }
+  }, [activeOffers, selectedOfferId]);
+
+  // Auto-save draft locally on every edit & step
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          cv,
+          templateId,
+          accentColor,
+          stepIndex,
+          updatedAt: Date.now(),
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [cv, templateId, accentColor, stepIndex]);
+
+  const activeTemplate =
+    templates.find((t) => t.id === templateId) || templates[0] || initialTemplate;
+
+  const chosenOffer =
+    activeOffers.find((o) => o.id === selectedOfferId) || activeOffers[0] || offers[0];
+  const priceDisplay = chosenOffer
+    ? getOfferPriceDisplay(chosenOffer.priceAmount, commerce)
+    : { primaryText: '2 500 FCFA', secondaryText: '' };
+
+  const progressPercent = Math.round(((stepIndex + 1) / STEP_TITLES.length) * 100);
+
+  const autoSyncFirestoreIfSignedIn = async () => {
+    if (!user || !currentCvId) return;
+    try {
+      await onSaveUserCv({
+        id: currentCvId,
+        title: cv.fullName ? `CV — ${cv.fullName}` : 'Mon CV Elite',
+        templateId,
+        accentColor,
+        cvData: sanitizeCvForFirestore(cv),
+        coverLetter,
+        atsScore: atsReport?.overallScore,
+        offerId: chosenOffer?.id,
+      });
+      setSaveNotice('Sauvegarde auto');
+      setTimeout(() => setSaveNotice(''), 1800);
+    } catch {
+      // Silent auto-save fallback; localStorage remains active
+    }
+  };
+
+  const goToStep = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(STEP_TITLES.length - 1, nextIdx));
+    setStepIndex(clamped);
+    setImproveError('');
+    void autoSyncFirestoreIfSignedIn();
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const maxSide = 260;
+        const scale = Math.min(maxSide / img.width, maxSide / img.height, 1);
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setCv((prev) => ({ ...prev, photoDataUrl: canvas.toDataURL('image/jpeg', 0.82) }));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveToAccount = async (quiet = false): Promise<string | null> => {
+    if (!user) {
+      if (!quiet) onOpenAccount();
+      return null;
+    }
+    setSaving(true);
+    setSaveNotice('');
+    try {
+      const id = await onSaveUserCv({
+        id: currentCvId,
+        title: cv.fullName ? `CV — ${cv.fullName}` : 'Mon CV Elite',
+        templateId,
+        accentColor,
+        cvData: sanitizeCvForFirestore(cv),
+        coverLetter,
+        atsScore: atsReport?.overallScore,
+        offerId: chosenOffer?.id,
+      });
+      if (id) setCurrentCvId(id);
+      setSaveNotice('Enregistré');
+      setTimeout(() => setSaveNotice(''), 2500);
+      return id;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleImproveText = async (
+    key: string,
+    fieldLabel: string,
+    text: string,
+    onResult: (improved: string) => void
+  ) => {
+    if (!text.trim()) {
+      setImproveError('Écrivez d’abord quelques mots avant d’utiliser l’amélioration IA.');
+      return;
+    }
+    setImproveError('');
+    setImprovingKey(key);
+    try {
+      const res = await fetch('/api/ai/improve-text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fieldLabel,
+          text,
+          targetRole: cv.headline || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Amélioration impossible');
+      if (json.improvedText) {
+        onResult(json.improvedText);
+      }
+    } catch (err) {
+      setImproveError(err instanceof Error ? err.message : 'Erreur lors de l’amélioration IA.');
+    } finally {
+      setImprovingKey(null);
+    }
+  };
+
+  const handleUnlockRequestClick = async () => {
+    setStepIndex(STEP_TITLES.length - 1);
+    setShowPaymentBox(true);
+    if (user && !currentCvId) {
+      await handleSaveToAccount(true);
+    }
+    setTimeout(() => {
+      paymentBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  };
+
+  const handleDownloadPdf = async () => {
+    if (!isUnlocked) {
+      void handleUnlockRequestClick();
+      return;
+    }
+    if (!previewRef.current) return;
+    setExporting('pdf');
+    try {
+      const slug = (cv.fullName || 'elite-cv').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      await downloadCvAsPdf(previewRef.current, `CV-${slug}.pdf`);
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleDownloadWord = async () => {
+    if (!isUnlocked) {
+      void handleUnlockRequestClick();
+      return;
+    }
+    setExporting('word');
+    try {
+      const slug = (cv.fullName || 'elite-cv').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      await downloadCvAsWord(
+        cv,
+        accentColor,
+        `CV-${slug}.docx`,
+        layoutToDocxMeta(activeTemplate.layout, accentColor, cv)
+      );
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const handleAdaptToOffer = async () => {
+    if (jobOffer.trim().length < 15) {
+      setAiError('Collez le texte de l’offre d’emploi (au moins quelques lignes).');
+      return;
+    }
+    setAiError('');
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/ai/adapt-cv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cvData: cv, jobOffer }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Adaptation impossible');
+      if (json.adaptedCv) {
+        setCv((prev) => ({
+          ...prev,
+          ...json.adaptedCv,
+          photoDataUrl: prev.photoDataUrl,
+          fontFamily: prev.fontFamily,
+          projects: prev.projects,
+          interests: prev.interests,
+        }));
+        if (Array.isArray(json.adaptedCv.languages)) {
+          setLanguageRows(buildLanguageRowsFromCv(json.adaptedCv.languages));
+        }
+      }
+      if (json.coverLetter) setCoverLetter(json.coverLetter);
+      setAdaptSummary(json.adaptationSummary || '');
+      setMatchedKw(Array.isArray(json.matchedKeywords) ? json.matchedKeywords : []);
+      setMissingKw(Array.isArray(json.missingKeywords) ? json.missingKeywords : []);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Erreur lors de l’adaptation.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleComputeAts = async () => {
+    setAiError('');
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/ai/ats-score', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cvData: cv, jobOffer: jobOffer.trim() || undefined }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Analyse ATS impossible');
+      setAtsReport(json);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Erreur ATS.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleGenerateInterview = async () => {
+    if (jobOffer.trim().length < 15) {
+      setAiError('Collez d’abord une offre d’emploi ci-dessus pour générer les questions.');
+      return;
+    }
+    setAiError('');
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/ai/interview-prep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cvData: cv, jobOffer }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Génération impossible');
+      const list: InterviewQuestion[] = Array.isArray(json.questions) ? json.questions : [];
+      setQuestions(list);
+      if (list[0]) setSelectedQuestionId(list[0].id || '0');
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Erreur préparation entretien.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleSubmitPractice = async (q: InterviewQuestion, idxKey: string) => {
+    if (practiceAnswer.trim().length < 5) return;
+    setAiError('');
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/ai/interview-feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cvData: cv,
+          jobOffer,
+          question: q.question,
+          userAnswer: practiceAnswer,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Évaluation impossible');
+      setPracticeFeedback((prev) => ({ ...prev, [idxKey]: json }));
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Erreur évaluation.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const whatsappProofMessage = `Bonjour Elite CV, je souhaite débloquer mon CV.\nNom : ${
+    cv.fullName || 'Non précisé'
+  }\nOffre : ${chosenOffer?.title || 'CV seul'}\nMontant : ${priceDisplay.primaryText}${
+    currentCvId ? `\nRéférence : ${currentCvId}` : ''
+  }\nVoici ma preuve de paiement.`;
+
+  const whatsappProofUrl = buildWhatsAppUrl(commerce.whatsappNumber, whatsappProofMessage);
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-12">
+      {/* Top Workspace Bar */}
+      <div className="bg-white border-b border-slate-200 px-4 py-2.5">
+        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Modèles
+            </button>
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+            >
+              <FileUp className="w-4 h-4 text-blue-700" />
+              <span>Importer mon CV</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPreviewModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+            >
+              <Eye className="w-4 h-4" />
+              <span>Voir l’aperçu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveToAccount(false)}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+            >
+              <Save className="w-4 h-4 text-slate-600" />
+              <span className="hidden sm:inline">
+                {saveNotice || (user ? 'Sauvegarder' : 'Sauvegarder')}
+              </span>
+            </button>
+
+            {isUnlocked ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadPdf}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+                >
+                  {exporting === 'pdf' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Download className="w-4 h-4" />
+                  )}
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadWord}
+                  disabled={exporting !== null}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 min-h-[40px]"
+                >
+                  {exporting === 'word' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileText className="w-4 h-4" />
+                  )}
+                  Word
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleUnlockRequestClick}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Télécharger : {priceDisplay.primaryText}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Layout */}
+      <div className="max-w-7xl mx-auto px-4 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: 11-STEP GUIDED WIZARD */}
+        <div className="lg:col-span-6 space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+            {/* Progress Header */}
+            <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-slate-100 bg-slate-50/60">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                    Étape {stepIndex + 1} sur {STEP_TITLES.length}
+                  </p>
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 font-display mt-0.5">
+                    {STEP_TITLES[stepIndex]}
+                  </h2>
+                </div>
+                <span className="text-xs font-bold text-slate-600 font-mono-tabular">
+                  {progressPercent}%
+                </span>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="mt-3 h-2 w-full rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className="h-full bg-blue-700 rounded-full transition-all duration-300"
+                  style={{ width: `${progressPercent}%` }}
+                />
+              </div>
+
+              {/* Quick Step Selector */}
+              <div className="mt-3 flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                {STEP_TITLES.map((title, i) => {
+                  const active = i === stepIndex;
+                  const done = i < stepIndex;
+                  return (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => goToStep(i)}
+                      title={title}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                        active
+                          ? 'bg-blue-700 text-white'
+                          : done
+                          ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                          : 'bg-white text-slate-500 border border-slate-200 hover:text-slate-800'
+                      }`}
+                    >
+                      {i + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Step Body */}
+            <div className="p-4 sm:p-5 space-y-4">
+              {improveError && (
+                <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {improveError}
+                </p>
+              )}
+
+              {/* STEP 1: INFORMATIONS PERSONNELLES */}
+              {stepIndex === 0 && (
+                <div className="space-y-3.5">
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-700">
+                      Vous avez déjà un CV ? Importez-le pour remplir automatiquement.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenImport}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 min-h-[36px]"
+                    >
+                      <FileUp className="w-3.5 h-3.5" />
+                      Importer mon CV
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Nom complet
+                      </label>
+                      <input
+                        type="text"
+                        value={cv.fullName}
+                        onChange={(e) => setCv({ ...cv, fullName: e.target.value })}
+                        placeholder="Ex : Aïcha Mensah"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Poste visé
+                      </label>
+                      <input
+                        type="text"
+                        value={cv.headline}
+                        onChange={(e) => setCv({ ...cv, headline: e.target.value })}
+                        placeholder="Ex : Analyste Financière"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        E-mail
+                      </label>
+                      <input
+                        type="email"
+                        value={cv.email}
+                        onChange={(e) => setCv({ ...cv, email: e.target.value })}
+                        placeholder="Ex : prenom.nom@exemple.com"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Téléphone
+                      </label>
+                      <input
+                        type="tel"
+                        value={cv.phone}
+                        onChange={(e) => setCv({ ...cv, phone: e.target.value })}
+                        placeholder="Ex : +229 01 00 00 00"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ville / Pays
+                      </label>
+                      <input
+                        type="text"
+                        value={cv.location}
+                        onChange={(e) => setCv({ ...cv, location: e.target.value })}
+                        placeholder="Ex : Cotonou, Bénin"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        LinkedIn / Portfolio
+                      </label>
+                      <input
+                        type="text"
+                        value={cv.website}
+                        onChange={(e) => setCv({ ...cv, website: e.target.value })}
+                        placeholder="Ex : linkedin.com/in/votre-nom"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Photo (facultative)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="cursor-pointer rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[44px] inline-flex items-center">
+                        Choisir une photo
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      {cv.photoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setCv({ ...cv, photoDataUrl: undefined })}
+                          className="text-xs font-semibold text-rose-600 hover:underline min-h-[44px] px-2"
+                        >
+                          Retirer la photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 2: PROFIL PROFESSIONNEL */}
+              {stepIndex === 1 && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Résumez votre parcours et votre valeur ajoutée en 3 à 4 lignes
+                    </label>
+                    <button
+                      type="button"
+                      disabled={improvingKey === 'summary'}
+                      onClick={() =>
+                        handleImproveText('summary', 'Profil professionnel', cv.summary, (improved) =>
+                          setCv((prev) => ({ ...prev, summary: improved }))
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                    >
+                      {improvingKey === 'summary' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      Améliorer avec l’IA
+                    </button>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={cv.summary}
+                    onChange={(e) => setCv({ ...cv, summary: e.target.value })}
+                    placeholder="Ex : Responsable logistique avec 5 ans d’expérience dans la gestion des stocks et la coordination import/export, ayant réduit les délais de livraison de 20 %."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none leading-relaxed"
+                  />
+                </div>
+              )}
+
+              {/* STEP 3: EXPÉRIENCES PROFESSIONNELLES */}
+              {stepIndex === 2 && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs text-slate-600">
+                      Ajoutez vos expériences de la plus récente à la plus ancienne.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCv({
+                          ...cv,
+                          experiences: [
+                            ...cv.experiences,
+                            { role: '', company: '', period: '', location: '', highlights: [''] },
+                          ],
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Ajouter une expérience
+                    </button>
+                  </div>
+
+                  {cv.experiences.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+                      <p className="text-xs text-slate-500">
+                        Aucune expérience ajoutée pour le moment.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCv({
+                            ...cv,
+                            experiences: [
+                              { role: '', company: '', period: '', location: '', highlights: [''] },
+                            ],
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Ajouter ma première expérience
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {cv.experiences.map((exp, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-500">
+                              Expérience #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCv({
+                                  ...cv,
+                                  experiences: cv.experiences.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs text-rose-600 hover:underline py-1"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Supprimer
+                            </button>
+                          </div>
+
+                          <input
+                            type="text"
+                            placeholder="Poste occupé (ex : Comptable Senior)"
+                            value={exp.role}
+                            onChange={(e) => {
+                              const next = [...cv.experiences];
+                              next[idx] = { ...exp, role: e.target.value };
+                              setCv({ ...cv, experiences: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-slate-400"
+                          />
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Entreprise (ex : Horizon Audit)"
+                              value={exp.company}
+                              onChange={(e) => {
+                                const next = [...cv.experiences];
+                                next[idx] = { ...exp, company: e.target.value };
+                                setCv({ ...cv, experiences: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Période (ex : 2022 – 2025)"
+                              value={exp.period}
+                              onChange={(e) => {
+                                const next = [...cv.experiences];
+                                next[idx] = { ...exp, period: e.target.value };
+                                setCv({ ...cv, experiences: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Ville (ex : Abidjan)"
+                              value={exp.location}
+                              onChange={(e) => {
+                                const next = [...cv.experiences];
+                                next[idx] = { ...exp, location: e.target.value };
+                                setCv({ ...cv, experiences: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between pt-1">
+                            <label className="text-[11px] font-semibold text-slate-600">
+                              Missions & résultats chiffrés (une ligne par point)
+                            </label>
+                            <button
+                              type="button"
+                              disabled={improvingKey === `exp-${idx}`}
+                              onClick={() =>
+                                handleImproveText(
+                                  `exp-${idx}`,
+                                  `Réalisations pour ${exp.role || 'ce poste'}`,
+                                  exp.highlights.join('\n'),
+                                  (improved) => {
+                                    const next = [...cv.experiences];
+                                    next[idx] = {
+                                      ...exp,
+                                      highlights: improved
+                                        .split('\n')
+                                        .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+                                        .filter(Boolean),
+                                    };
+                                    setCv({ ...cv, experiences: next });
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                            >
+                              {improvingKey === `exp-${idx}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3 h-3" />
+                              )}
+                              Améliorer avec l’IA
+                            </button>
+                          </div>
+
+                          <textarea
+                            rows={3}
+                            placeholder={
+                              'Ex :\nGestion d’un portefeuille de 35 clients B2B\nAugmentation du chiffre d’affaires de +22 % en 12 mois'
+                            }
+                            value={exp.highlights.join('\n')}
+                            onChange={(e) => {
+                              const next = [...cv.experiences];
+                              next[idx] = { ...exp, highlights: e.target.value.split('\n') };
+                              setCv({ ...cv, experiences: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400 leading-relaxed"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 4: FORMATIONS ET DIPLÔMES */}
+              {stepIndex === 3 && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs text-slate-600">
+                      Ajoutez vos diplômes universitaires, formations ou baccalauréat.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCv({
+                          ...cv,
+                          education: [
+                            ...cv.education,
+                            { degree: '', school: '', period: '', details: '' },
+                          ],
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Ajouter une formation
+                    </button>
+                  </div>
+
+                  {cv.education.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+                      <p className="text-xs text-slate-500">
+                        Aucune formation ajoutée pour le moment.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCv({
+                            ...cv,
+                            education: [{ degree: '', school: '', period: '', details: '' }],
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Ajouter une formation
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {cv.education.map((edu, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-500">
+                              Formation #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCv({
+                                  ...cv,
+                                  education: cv.education.filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs text-rose-600 hover:underline"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Supprimer
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Diplôme (ex : Master Finance & Audit)"
+                            value={edu.degree}
+                            onChange={(e) => {
+                              const next = [...cv.education];
+                              next[idx] = { ...edu, degree: e.target.value };
+                              setCv({ ...cv, education: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-slate-400"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              placeholder="École / Université (ex : UAC / CESAG)"
+                              value={edu.school}
+                              onChange={(e) => {
+                                const next = [...cv.education];
+                                next[idx] = { ...edu, school: e.target.value };
+                                setCv({ ...cv, education: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Année(s) (ex : 2019 – 2021)"
+                              value={edu.period}
+                              onChange={(e) => {
+                                const next = [...cv.education];
+                                next[idx] = { ...edu, period: e.target.value };
+                                setCv({ ...cv, education: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Mention ou spécialité (ex : Mention Bien)"
+                            value={edu.details}
+                            onChange={(e) => {
+                              const next = [...cv.education];
+                              next[idx] = { ...edu, details: e.target.value };
+                              setCv({ ...cv, education: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 5: COMPÉTENCES */}
+              {stepIndex === 4 && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Listez vos compétences clés séparées par des virgules
+                    </label>
+                    <button
+                      type="button"
+                      disabled={improvingKey === 'skills'}
+                      onClick={() =>
+                        handleImproveText(
+                          'skills',
+                          'Liste de compétences professionnelles',
+                          cv.skills.join(', '),
+                          (improved) =>
+                            setCv((prev) => ({
+                              ...prev,
+                              skills: improved
+                                .split(/,|\n/)
+                                .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
+                                .filter(Boolean),
+                            }))
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                    >
+                      {improvingKey === 'skills' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      Améliorer avec l’IA
+                    </button>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={cv.skills.join(', ')}
+                    onChange={(e) =>
+                      setCv({
+                        ...cv,
+                        skills: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder="Ex : Analyse financière, Excel avancé, Power BI, Normes SYSCOHADA, Gestion de projet"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                  />
+                  {cv.skills.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {cv.skills.map((skill, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
+                        >
+                          {skill}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 6: LANGUES */}
+              {stepIndex === 5 && (
+                <div className="space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-600">
+                      Indiquez vos langues et sélectionnez votre niveau pour chacune.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextRows = [...languageRows, { name: '', level: '' }];
+                        setLanguageRows(nextRows);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                    >
+                      + Ajouter une langue
+                    </button>
+                  </div>
+
+                  <datalist id="elite-cv-language-suggestions">
+                    {LANGUAGE_SUGGESTIONS.map((lang) => (
+                      <option key={lang} value={lang} />
+                    ))}
+                  </datalist>
+
+                  <div className="space-y-2.5">
+                    {languageRows.map((row, idx) => {
+                      const syncRows = (nextRows: LanguageEntry[]) => {
+                        const normalized =
+                          nextRows.length > 0 ? nextRows : [{ name: '', level: '' }];
+                        setLanguageRows(normalized);
+                        setCv((prev) => ({
+                          ...prev,
+                          languages: normalized
+                            .map((item) => formatLanguageEntry(item))
+                            .filter(Boolean),
+                        }));
+                      };
+
+                      return (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 p-3 bg-slate-50/40"
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                            <div className="sm:col-span-6">
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Langue
+                              </label>
+                              <input
+                                type="text"
+                                list="elite-cv-language-suggestions"
+                                value={row.name}
+                                onChange={(e) => {
+                                  const next = [...languageRows];
+                                  next[idx] = { ...row, name: e.target.value };
+                                  syncRows(next);
+                                }}
+                                placeholder="Ex : Français, Anglais, Fon, Yoruba..."
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none min-h-[42px]"
+                              />
+                            </div>
+
+                            <div className="sm:col-span-5">
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Niveau
+                              </label>
+                              <select
+                                value={row.level}
+                                onChange={(e) => {
+                                  const next = [...languageRows];
+                                  next[idx] = { ...row, level: e.target.value };
+                                  syncRows(next);
+                                }}
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:ring-2 focus:ring-blue-600 outline-none min-h-[42px]"
+                              >
+                                <option value="">Choisir un niveau</option>
+                                {LANGUAGE_LEVEL_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.value}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="sm:col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                aria-label={`Supprimer la langue ${idx + 1}`}
+                                title="Supprimer cette langue"
+                                onClick={() => {
+                                  if (languageRows.length === 1) {
+                                    syncRows([{ name: '', level: '' }]);
+                                  } else {
+                                    syncRows(languageRows.filter((_, i) => i !== idx));
+                                  }
+                                }}
+                                className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 px-2.5 min-h-[42px] min-w-[42px]"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick tap suggestions for mobile convenience */}
+                  <div className="pt-1">
+                    <p className="text-[11px] font-semibold text-slate-500 mb-1.5">
+                      Suggestions rapides :
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LANGUAGE_SUGGESTIONS.slice(0, 8).map((suggestion) => {
+                        const alreadyAdded = languageRows.some(
+                          (r) => r.name.trim().toLowerCase() === suggestion.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={suggestion}
+                            type="button"
+                            disabled={alreadyAdded}
+                            onClick={() => {
+                              const emptyIdx = languageRows.findIndex((r) => !r.name.trim());
+                              const next = [...languageRows];
+                              if (emptyIdx >= 0) {
+                                next[emptyIdx] = { ...next[emptyIdx], name: suggestion };
+                              } else {
+                                next.push({ name: suggestion, level: '' });
+                              }
+                              setLanguageRows(next);
+                              setCv((prev) => ({
+                                ...prev,
+                                languages: next.map((item) => formatLanguageEntry(item)).filter(Boolean),
+                              }));
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-300 hover:text-blue-800 disabled:opacity-45 disabled:cursor-not-allowed"
+                          >
+                            + {suggestion}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 7: CERTIFICATIONS */}
+              {stepIndex === 6 && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Certifications, attestations ou formations courtes (séparées par des virgules)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={improvingKey === 'certs'}
+                      onClick={() =>
+                        handleImproveText(
+                          'certs',
+                          'Intitulés de certifications',
+                          cv.certifications.join(', '),
+                          (improved) =>
+                            setCv((prev) => ({
+                              ...prev,
+                              certifications: improved
+                                .split(/,|\n/)
+                                .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
+                                .filter(Boolean),
+                            }))
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                    >
+                      {improvingKey === 'certs' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      Améliorer avec l’IA
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={cv.certifications.join(', ')}
+                    onChange={(e) =>
+                      setCv({
+                        ...cv,
+                        certifications: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder="Ex : Certification Power BI Analyst, Google Digital Marketing, Gestion de Projet PMP"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                  />
+                </div>
+              )}
+
+              {/* STEP 8: PROJETS ET RÉALISATIONS */}
+              {stepIndex === 7 && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs text-slate-600">
+                      Mettez en valeur vos projets marquants, missions freelance ou réalisations.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCv({
+                          ...cv,
+                          projects: [
+                            ...(cv.projects || []),
+                            { title: '', role: '', period: '', description: '' },
+                          ],
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Ajouter un projet
+                    </button>
+                  </div>
+
+                  {!cv.projects || cv.projects.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
+                      <p className="text-xs text-slate-500">
+                        Aucun projet ajouté (vous pouvez aussi passer cette étape).
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCv({
+                            ...cv,
+                            projects: [{ title: '', role: '', period: '', description: '' }],
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                      >
+                        <Plus className="w-4 h-4" />
+                        Ajouter un projet
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {cv.projects.map((proj, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold text-slate-500">
+                              Projet #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCv({
+                                  ...cv,
+                                  projects: (cv.projects || []).filter((_, i) => i !== idx),
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-xs text-rose-600 hover:underline"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Supprimer
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Nom du projet (ex : Refonte du suivi budgétaire)"
+                            value={proj.title}
+                            onChange={(e) => {
+                              const next = [...(cv.projects || [])];
+                              next[idx] = { ...proj, title: e.target.value };
+                              setCv({ ...cv, projects: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-slate-400"
+                          />
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              placeholder="Votre rôle (ex : Chef de projet)"
+                              value={proj.role}
+                              onChange={(e) => {
+                                const next = [...(cv.projects || [])];
+                                next[idx] = { ...proj, role: e.target.value };
+                                setCv({ ...cv, projects: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Année (ex : 2025)"
+                              value={proj.period}
+                              onChange={(e) => {
+                                const next = [...(cv.projects || [])];
+                                next[idx] = { ...proj, period: e.target.value };
+                                setCv({ ...cv, projects: next });
+                              }}
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <label className="text-[11px] font-semibold text-slate-600">
+                              Description & impact
+                            </label>
+                            <button
+                              type="button"
+                              disabled={improvingKey === `proj-${idx}`}
+                              onClick={() =>
+                                handleImproveText(
+                                  `proj-${idx}`,
+                                  `Description du projet ${proj.title || ''}`,
+                                  proj.description,
+                                  (improved) => {
+                                    const next = [...(cv.projects || [])];
+                                    next[idx] = { ...proj, description: improved };
+                                    setCv({ ...cv, projects: next });
+                                  }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                            >
+                              {improvingKey === `proj-${idx}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3 h-3" />
+                              )}
+                              Améliorer avec l’IA
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            placeholder="Ex : Mise en place d’un tableau de bord hebdomadaire réduisant les erreurs de 30 %."
+                            value={proj.description}
+                            onChange={(e) => {
+                              const next = [...(cv.projects || [])];
+                              next[idx] = { ...proj, description: e.target.value };
+                              setCv({ ...cv, projects: next });
+                            }}
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* STEP 9: CENTRES D'INTÉRÊT */}
+              {stepIndex === 8 && (
+                <div className="space-y-3">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Centres d’intérêt (facultatif — séparés par des virgules)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={(cv.interests || []).join(', ')}
+                    onChange={(e) =>
+                      setCv({
+                        ...cv,
+                        interests: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder="Ex : Bénévolat associatif, Lecture économique, Course à pied"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                  />
+                </div>
+              )}
+
+              {/* STEP 10: DESIGN (COULEURS, POLICE, MODÈLE) */}
+              {stepIndex === 9 && (
+                <div className="space-y-5">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                      Couleur principale
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      {ACCENT_PALETTE.map((c) => (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          onClick={() => setAccentColor(c.hex)}
+                          title={c.name}
+                          className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center transition-transform ${
+                            accentColor.toLowerCase() === c.hex.toLowerCase()
+                              ? 'border-slate-900 scale-105'
+                              : 'border-white shadow-xs'
+                          }`}
+                          style={{ backgroundColor: c.hex }}
+                        >
+                          {accentColor.toLowerCase() === c.hex.toLowerCase() && (
+                            <Check className="w-4 h-4 text-white" />
+                          )}
+                        </button>
+                      ))}
+                      <input
+                        type="color"
+                        value={accentColor}
+                        onChange={(e) => setAccentColor(e.target.value)}
+                        className="w-10 h-10 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                        title="Couleur personnalisée"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                      Police du CV
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {FONT_OPTIONS.map((f) => {
+                        const active = (cv.fontFamily || 'sans') === f.id;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setCv({ ...cv, fontFamily: f.id })}
+                            className={`rounded-xl border p-3 text-left transition-colors min-h-[44px] ${
+                              active
+                                ? 'border-blue-700 bg-blue-50/70'
+                                : 'border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <p className="text-xs font-bold text-slate-900">{f.label}</p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">{f.hint}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                      Modèle de mise en page ({templates.length})
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[260px] overflow-y-auto pr-1">
+                      {templates.map((tpl) => {
+                        const active = tpl.id === templateId;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => {
+                              setTemplateId(tpl.id);
+                              setAccentColor(tpl.accentColor);
+                            }}
+                            className={`rounded-xl border p-2.5 text-left transition-colors ${
+                              active
+                                ? 'border-blue-700 bg-blue-50/70'
+                                : 'border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <p className="text-xs font-bold text-slate-900 truncate">{tpl.name}</p>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5">{tpl.tag}</p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 11: TERMINER — APERÇU FINAL + TARIFS + PAIEMENT MANUEL + IA & ATS */}
+              {stepIndex === 10 && (
+                <div className="space-y-5">
+                  {isUnlocked ? (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3">
+                      <div>
+                        <p className="text-sm font-bold text-emerald-900">
+                          Votre CV est débloqué sans filigrane !
+                        </p>
+                        <p className="text-xs text-emerald-800 mt-0.5">
+                          Téléchargez-le dès maintenant en PDF ou Word, et modifiez les couleurs à
+                          volonté.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleDownloadPdf}
+                          disabled={exporting !== null}
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                        >
+                          <Download className="w-4 h-4" />
+                          Télécharger PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadWord}
+                          disabled={exporting !== null}
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 min-h-[44px]"
+                        >
+                          <FileText className="w-4 h-4" />
+                          Télécharger Word
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Offer Picker */}
+                      <div className="space-y-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Choisissez votre formule de téléchargement
+                        </h3>
+                        <div className="space-y-2">
+                          {activeOffers.map((offer) => {
+                            const active = offer.id === chosenOffer?.id;
+                            const disp = getOfferPriceDisplay(offer.priceAmount, commerce);
+                            return (
+                              <button
+                                key={offer.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedOfferId(offer.id);
+                                  setShowPaymentBox(true);
+                                }}
+                                className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-colors min-h-[56px] ${
+                                  active
+                                    ? 'border-blue-700 bg-blue-50/70'
+                                    : 'border-slate-200 hover:border-slate-300'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                    {offer.title}
+                                  </p>
+                                  {offer.description && (
+                                    <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                                      {offer.description}
+                                    </p>
+                                  )}
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <span className="block text-sm font-extrabold text-blue-700 font-mono-tabular">
+                                    {disp.primaryText}
+                                  </span>
+                                  {disp.secondaryText && (
+                                    <span className="block text-[10px] text-slate-500 font-mono-tabular">
+                                      {disp.secondaryText}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Primary Download / Unlock Button */}
+                      <button
+                        type="button"
+                        onClick={handleUnlockRequestClick}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800 transition-colors min-h-[48px]"
+                      >
+                        <Lock className="w-4 h-4" />
+                        <span>Télécharger : {priceDisplay.primaryText}</span>
+                      </button>
+
+                      {/* Manual Payment Box: Comment payer */}
+                      <div
+                        ref={paymentBoxRef}
+                        className={`rounded-2xl border p-4 space-y-3 ${
+                          showPaymentBox
+                            ? 'border-blue-300 bg-blue-50/40'
+                            : 'border-slate-200 bg-slate-50/60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-bold text-slate-900 font-display">
+                              Comment payer
+                            </h3>
+                            <p className="text-xs text-slate-600 mt-0.5">
+                              Règlement hors application puis déblocage rapide par notre équipe.
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="block text-sm font-extrabold text-blue-700 font-mono-tabular">
+                              {priceDisplay.primaryText}
+                            </span>
+                            {priceDisplay.secondaryText && (
+                              <span className="block text-[10px] text-slate-500 font-mono-tabular">
+                                {priceDisplay.secondaryText}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+                          {commerce.paymentMethodsText}
+                        </div>
+
+                        {commerce.paymentNote && (
+                          <p className="text-xs text-slate-600 leading-relaxed">
+                            {commerce.paymentNote}
+                          </p>
+                        )}
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <a
+                            href={whatsappProofUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => {
+                              if (user && !currentCvId) {
+                                void handleSaveToAccount(true);
+                              }
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[44px]"
+                          >
+                            <MessageCircle className="w-4 h-4 shrink-0" />
+                            Envoyer la preuve sur WhatsApp
+                          </a>
+
+                          {user ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveToAccount(true)}
+                              disabled={saving}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 min-h-[44px]"
+                            >
+                              <Save className="w-4 h-4" />
+                              {currentCvId ? 'CV enregistré' : 'Enregistrer pour déblocage'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={onOpenAccount}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 min-h-[44px]"
+                            >
+                              Créer un compte (facultatif)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* Optional AI & ATS Booster Accordion */}
+                  <div className="border-t border-slate-200 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setShowAiSuite((v) => !v)}
+                      className="w-full flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-left hover:bg-slate-100 transition-colors min-h-[44px]"
+                    >
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800">
+                        <Sparkles className="w-4 h-4 text-blue-700" />
+                        Outils IA : Adapter à une offre, Score ATS & Entretien
+                      </span>
+                      <span className="text-xs font-semibold text-blue-700">
+                        {showAiSuite ? 'Masquer' : 'Ouvrir'}
+                      </span>
+                    </button>
+
+                    {showAiSuite && (
+                      <div className="mt-3 space-y-4 rounded-xl border border-slate-200 p-3.5 bg-white">
+                        <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl">
+                          {[
+                            { id: 'adapt', label: 'Adapter à l’offre', icon: Sparkles },
+                            { id: 'ats', label: 'Score ATS', icon: Award },
+                            { id: 'interview', label: 'Entretien IA', icon: MessageSquare },
+                          ].map((s) => {
+                            const Icon = s.icon;
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => setAiTab(s.id as AiSubTab)}
+                                className={`flex-1 flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                                  aiTab === s.id
+                                    ? 'bg-white text-slate-900 shadow-xs'
+                                    : 'text-slate-600'
+                                }`}
+                              >
+                                <Icon className="w-3.5 h-3.5" />
+                                <span className="truncate">{s.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            Offre d’emploi ciblée (collez le texte de l’annonce)
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={jobOffer}
+                            onChange={(e) => setJobOffer(e.target.value)}
+                            placeholder="Collez ici la description du poste, les missions et les compétences demandées..."
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:ring-2 focus:ring-blue-600 outline-none"
+                          />
+                        </div>
+
+                        {aiError && (
+                          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                            {aiError}
+                          </p>
+                        )}
+
+                        {aiTab === 'adapt' && (
+                          <div className="space-y-3">
+                            <button
+                              type="button"
+                              onClick={handleAdaptToOffer}
+                              disabled={aiLoading}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                            >
+                              {aiLoading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-4 h-4" />
+                              )}
+                              Adapter mon CV et générer la lettre de motivation
+                            </button>
+
+                            {adaptSummary && (
+                              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 space-y-2 text-xs">
+                                <p className="font-semibold text-slate-900">{adaptSummary}</p>
+                                {matchedKw.length > 0 && (
+                                  <p className="text-slate-700">
+                                    <strong>Mots-clés intégrés :</strong> {matchedKw.join(', ')}
+                                  </p>
+                                )}
+                                {missingKw.length > 0 && (
+                                  <p className="text-slate-600">
+                                    <strong>À envisager si applicable :</strong>{' '}
+                                    {missingKw.join(', ')}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {coverLetter && (
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between">
+                                  <label className="text-xs font-bold text-slate-800">
+                                    Lettre de motivation générée
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => navigator.clipboard.writeText(coverLetter)}
+                                    className="text-xs font-semibold text-blue-700 hover:underline"
+                                  >
+                                    Copier le texte
+                                  </button>
+                                </div>
+                                <textarea
+                                  rows={6}
+                                  value={coverLetter}
+                                  onChange={(e) => setCoverLetter(e.target.value)}
+                                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs leading-relaxed"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {aiTab === 'ats' && (
+                          <div className="space-y-3">
+                            <button
+                              type="button"
+                              onClick={handleComputeAts}
+                              disabled={aiLoading}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                            >
+                              {aiLoading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Award className="w-4 h-4" />
+                              )}
+                              Calculer mon score ATS
+                            </button>
+
+                            {atsReport && (
+                              <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <div>
+                                    <p className="text-xs text-slate-500">Score global ATS</p>
+                                    <p className="text-2xl font-extrabold text-slate-900 font-mono-tabular">
+                                      {atsReport.overallScore} / 100
+                                    </p>
+                                  </div>
+                                  <div className="grid grid-cols-3 gap-3 text-center">
+                                    <div>
+                                      <p className="text-[10px] text-slate-500">Lisibilité</p>
+                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                        {atsReport.readabilityScore}%
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] text-slate-500">Mots-clés</p>
+                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                        {atsReport.keywordScore}%
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[10px] text-slate-500">Impact</p>
+                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                        {atsReport.impactScore}%
+                                      </p>
+                                    </div>
+                                  </div>
+                                </div>
+                                <p className="text-xs font-medium text-slate-700">
+                                  {atsReport.verdict}
+                                </p>
+                                {atsReport.checklist?.length > 0 && (
+                                  <div className="space-y-1 border-t border-slate-100 pt-2">
+                                    {atsReport.checklist.map((item, i) => (
+                                      <div key={i} className="flex items-center gap-2 text-xs">
+                                        <CheckCircle2
+                                          className={`w-3.5 h-3.5 shrink-0 ${
+                                            item.passed ? 'text-emerald-600' : 'text-amber-500'
+                                          }`}
+                                        />
+                                        <span className="text-slate-700">{item.label}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {aiTab === 'interview' && (
+                          <div className="space-y-3">
+                            <button
+                              type="button"
+                              onClick={handleGenerateInterview}
+                              disabled={aiLoading}
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                            >
+                              {aiLoading ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <MessageSquare className="w-4 h-4" />
+                              )}
+                              Préparer l’entretien (questions + exemples)
+                            </button>
+
+                            {questions.length > 0 && (
+                              <div className="space-y-2.5">
+                                {questions.map((q, idx) => {
+                                  const key = q.id || String(idx);
+                                  const isOpen = selectedQuestionId === key;
+                                  const fb = practiceFeedback[key];
+                                  return (
+                                    <div
+                                      key={key}
+                                      className="rounded-xl border border-slate-200 p-3 space-y-2"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedQuestionId(isOpen ? null : key);
+                                          setPracticeAnswer('');
+                                        }}
+                                        className="w-full text-left"
+                                      >
+                                        <span className="text-[11px] font-semibold text-blue-700">
+                                          {q.category}
+                                        </span>
+                                        <p className="text-xs font-bold text-slate-900 mt-0.5">
+                                          {q.question}
+                                        </p>
+                                      </button>
+
+                                      {isOpen && (
+                                        <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
+                                          <div className="rounded-lg bg-slate-50 p-2.5">
+                                            <p className="font-semibold text-slate-800">
+                                              Exemple de réponse :
+                                            </p>
+                                            <p className="mt-1 text-slate-700 leading-relaxed">
+                                              {q.sampleAnswer}
+                                            </p>
+                                            <p className="mt-1 text-[11px] text-blue-700 font-medium">
+                                              Conseil : {q.tip}
+                                            </p>
+                                          </div>
+                                          <textarea
+                                            rows={3}
+                                            value={practiceAnswer}
+                                            onChange={(e) => setPracticeAnswer(e.target.value)}
+                                            placeholder="Rédigez votre propre réponse..."
+                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={aiLoading}
+                                            onClick={() => handleSubmitPractice(q, key)}
+                                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                                          >
+                                            Recevoir un retour IA
+                                          </button>
+                                          {fb && (
+                                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1">
+                                              <p className="font-bold text-emerald-900 font-mono-tabular">
+                                                Note : {fb.score} / 10
+                                              </p>
+                                              <p className="text-slate-800">{fb.feedback}</p>
+                                              <p className="text-slate-700">
+                                                <strong>Version améliorée :</strong>{' '}
+                                                {fb.improvedAnswer}
+                                              </p>
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Step Footer Navigation */}
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={stepIndex === 0}
+                onClick={() => goToStep(stepIndex - 1)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 min-h-[44px]"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Précédent
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewModalOpen(true)}
+                className="lg:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-semibold text-blue-800 min-h-[44px]"
+              >
+                <Eye className="w-4 h-4" />
+                Aperçu
+              </button>
+
+              {stepIndex < STEP_TITLES.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => goToStep(stepIndex + 1)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                >
+                  Suivant
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={isUnlocked ? handleDownloadPdf : handleUnlockRequestClick}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                >
+                  <Download className="w-4 h-4" />
+                  {isUnlocked ? 'Télécharger PDF' : `Télécharger : ${priceDisplay.primaryText}`}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: LIVE CV PREVIEW (always visible on desktop, and at step 11 on mobile) */}
+        <div
+          className={`lg:col-span-6 space-y-3 ${
+            stepIndex === STEP_TITLES.length - 1 ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="flex items-center justify-between px-1">
+            <p className="text-xs font-semibold text-slate-600">
+              Modèle : <span className="text-slate-900">{activeTemplate.name}</span>
+            </p>
+            <p className="text-xs font-medium text-slate-500">
+              {isUnlocked ? 'Débloqué · Sans filigrane' : 'Aperçu avec filigrane Elite CV'}
+            </p>
+          </div>
+
+          <CvRenderer
+            cv={cv}
+            layout={activeTemplate.layout}
+            accentColor={accentColor}
+            hasPhoto={activeTemplate.hasPhoto || Boolean(cv.photoDataUrl)}
+            showWatermark={!isUnlocked}
+            cvRef={previewRef}
+          />
+        </div>
+      </div>
+
+      {/* FULL PREVIEW MODAL ("Voir l'aperçu" at any time) */}
+      {previewModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-5">
+          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-white">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 font-display">
+                  Aperçu de votre CV — {activeTemplate.name}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {isUnlocked ? 'Débloqué · Sans filigrane' : 'Aperçu protégé avec filigrane Elite CV'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {!isUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreviewModalOpen(false);
+                      void handleUnlockRequestClick();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Télécharger : {priceDisplay.primaryText}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewModalOpen(false)}
+                  className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 min-w-[40px] min-h-[40px] flex items-center justify-center"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto bg-slate-100 p-3 sm:p-6">
+              <div className="max-w-[680px] mx-auto">
+                <CvRenderer
+                  cv={cv}
+                  layout={activeTemplate.layout}
+                  accentColor={accentColor}
+                  hasPhoto={activeTemplate.hasPhoto || Boolean(cv.photoDataUrl)}
+                  showWatermark={!isUnlocked}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

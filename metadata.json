@@ -1,0 +1,6 @@
+{
+  "name": "Elite CV",
+  "description": "Créez, importez, adaptez et téléchargez votre CV professionnel en quelques minutes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

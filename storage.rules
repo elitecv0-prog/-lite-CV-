@@ -1,0 +1,19 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'elitecv0@gmail.com';
+    }
+
+    match /private-cvs/{token}/{fileName} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

@@ -1,0 +1,1553 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Award,
+  Briefcase,
+  CheckCircle2,
+  FolderKanban,
+  Globe,
+  GraduationCap,
+  Heart,
+  Languages,
+  Mail,
+  MapPin,
+  Phone,
+  Sparkles,
+  User,
+} from 'lucide-react';
+import { computeCvDensity } from '../lib/cvDensity';
+import { formatLanguageDisplayLabel } from '../lib/languageUtils';
+import { CvData, TemplateLayout } from '../types/cv';
+
+interface CvRendererProps {
+  cv: CvData;
+  layout: TemplateLayout;
+  accentColor: string;
+  hasPhoto?: boolean;
+  showWatermark?: boolean;
+  fixedA4Width?: boolean;
+  singlePage?: boolean;
+  priority?: boolean;
+  cvRef?: React.RefObject<HTMLDivElement | null>;
+}
+
+const DEFAULT_SKILL_LEVELS = [92, 88, 85, 82, 80, 76, 74, 72];
+const A4_WIDTH = 794;
+const A4_HEIGHT = 1123;
+const PAGE_GAP_PX = 16;
+
+type MainBlock =
+  | { id: 'summary'; kind: 'summary' }
+  | { id: string; kind: 'exp'; expIndex: number }
+  | { id: string; kind: 'edu'; eduIndex: number }
+  | { id: string; kind: 'proj'; projIndex: number }
+  | { id: 'lower-grid'; kind: 'lower-grid' };
+
+function AvatarBlock({
+  cv,
+  accentColor,
+  shape,
+  sizeClass = 'w-24 h-24',
+  onDark = false,
+  priority = false,
+}: {
+  cv: CvData;
+  accentColor: string;
+  shape: 'circle' | 'square' | 'rounded';
+  sizeClass?: string;
+  onDark?: boolean;
+  priority?: boolean;
+}) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [cv.photoDataUrl]);
+
+  const initials = (cv.fullName || '')
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0]?.toUpperCase() || '')
+    .join('');
+
+  const radiusClass =
+    shape === 'circle' ? 'rounded-full' : shape === 'rounded' ? 'rounded-2xl' : 'rounded-lg';
+
+  if (cv.photoDataUrl && !imgError) {
+    return (
+      <div
+        className={`${sizeClass} shrink-0 overflow-hidden ${radiusClass} shadow-sm`}
+        style={{
+          border: onDark ? '3px solid rgba(255,255,255,0.88)' : `3px solid ${accentColor}`,
+          backgroundColor: onDark ? 'rgba(255,255,255,0.12)' : `${accentColor}15`,
+        }}
+      >
+        <img
+          src={cv.photoDataUrl}
+          alt={cv.fullName || 'Portrait professionnel'}
+          referrerPolicy="no-referrer"
+          loading={priority ? 'eager' : 'lazy'}
+          decoding="async"
+          onError={() => setImgError(true)}
+          className="w-full h-full object-cover object-top"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative ${sizeClass} shrink-0 flex flex-col items-center justify-center overflow-hidden border-2 ${radiusClass}`}
+      style={{
+        backgroundColor: onDark ? 'rgba(255,255,255,0.14)' : `${accentColor}16`,
+        borderColor: onDark ? 'rgba(255,255,255,0.45)' : `${accentColor}50`,
+        color: onDark ? '#ffffff' : accentColor,
+      }}
+      aria-label={initials ? `Portrait ${initials}` : 'Portrait neutre'}
+    >
+      <svg
+        viewBox="0 0 64 64"
+        className="w-12 h-12 opacity-85"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <circle cx="32" cy="23" r="11" />
+        <path d="M14 54c0-9.9 8.1-17 18-17s18 7.1 18 17v2H14v-2z" />
+      </svg>
+      {initials && (
+        <span className="absolute bottom-1.5 right-2 text-[10px] font-bold tracking-wider opacity-90">
+          {initials}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export const CvRenderer: React.FC<CvRendererProps> = ({
+  cv,
+  layout,
+  accentColor,
+  hasPhoto = false,
+  showWatermark = false,
+  fixedA4Width = false,
+  singlePage = false,
+  priority = false,
+  cvRef,
+}) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const lastPagesKeyRef = useRef<string>('');
+  const [responsiveScale, setResponsiveScale] = useState(0.5);
+
+  const density = useMemo(() => computeCvDensity(cv), [cv]);
+
+  useEffect(() => {
+    if (fixedA4Width) return;
+    const el = wrapperRef.current;
+    if (!el) return;
+
+    const update = () => {
+      const w = el.clientWidth;
+      if (w > 0) setResponsiveScale(w / A4_WIDTH);
+    };
+
+    update();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(update);
+      observer.observe(el);
+      return () => observer.disconnect();
+    }
+  }, [fixedA4Width]);
+
+  const isTwoColLeft =
+    layout === 'two-col-left' || layout === 'photo-circle-left' || layout === 'creative-ribbon';
+  const isTwoColRight = layout === 'two-col-right';
+  const isTopBanner = layout === 'top-banner' || layout === 'split-header';
+  const isSerif = layout === 'classic-serif' || cv.fontFamily === 'serif';
+  const isDisplay = cv.fontFamily === 'display';
+  const isTimeline = layout === 'timeline-pro';
+  const isSwiss = layout === 'swiss-grid';
+  const isCardSections = layout === 'card-sections';
+  const isAts = layout === 'ats-clean';
+  const isPhotoSquareTop = layout === 'photo-square-top';
+
+  const headingFontClass = isSerif ? 'font-serif-cv' : 'font-display';
+  const rootFontClass = isSerif ? 'font-serif-cv' : isDisplay ? 'font-display' : '';
+
+  const showAvatar = hasPhoto || Boolean(cv.photoDataUrl);
+
+  const contactItems = useMemo(
+    () =>
+      [
+        cv.email ? { icon: Mail, label: cv.email } : null,
+        cv.phone ? { icon: Phone, label: cv.phone } : null,
+        cv.location ? { icon: MapPin, label: cv.location } : null,
+        cv.website ? { icon: Globe, label: cv.website } : null,
+      ].filter(Boolean) as { icon: React.ComponentType<{ className?: string }>; label: string }[],
+    [cv.email, cv.phone, cv.location, cv.website]
+  );
+
+  const validExperiences = useMemo(
+    () =>
+      (cv.experiences || []).filter(
+        (e) => e.role || e.company || e.period || e.highlights?.some(Boolean)
+      ),
+    [cv.experiences]
+  );
+  const validEducation = useMemo(
+    () =>
+      (cv.education || []).filter((ed) => ed.degree || ed.school || ed.period || ed.details),
+    [cv.education]
+  );
+  const validProjects = useMemo(
+    () => (cv.projects || []).filter((p) => p.title || p.description || p.role),
+    [cv.projects]
+  );
+  const validInterests = useMemo(() => (cv.interests || []).filter(Boolean), [cv.interests]);
+  const validQualities = useMemo(() => (cv.qualities || []).filter(Boolean), [cv.qualities]);
+  const validCertifications = useMemo(
+    () => (cv.certifications || []).filter(Boolean),
+    [cv.certifications]
+  );
+  const validLanguages = useMemo(() => (cv.languages || []).filter(Boolean), [cv.languages]);
+
+  const resolvedSkillLevels = useMemo(() => {
+    if (cv.skillLevels && cv.skillLevels.length > 0) {
+      return cv.skillLevels.slice(0, 7);
+    }
+    return (cv.skills || []).slice(0, 7).map((name, idx) => ({
+      name,
+      level: DEFAULT_SKILL_LEVELS[idx % DEFAULT_SKILL_LEVELS.length],
+    }));
+  }, [cv.skillLevels, cv.skills]);
+
+  const bodyTextStyle: React.CSSProperties = {
+    fontSize: `${density.bodySizePx}px`,
+    lineHeight: density.lineHeight,
+  };
+  const summaryTextStyle: React.CSSProperties = {
+    fontSize: `${density.summarySizePx}px`,
+    lineHeight: density.lineHeight,
+  };
+  const expTitleStyle: React.CSSProperties = {
+    fontSize: `${density.expTitleSizePx}px`,
+  };
+  const metaTextStyle: React.CSSProperties = {
+    fontSize: `${density.metaSizePx}px`,
+    lineHeight: Math.max(1.32, density.lineHeight - 0.04),
+  };
+
+  const hasLowerSingleColContent =
+    validEducation.length > 0 ||
+    validProjects.length > 0 ||
+    validCertifications.length > 0 ||
+    resolvedSkillLevels.length > 0 ||
+    validLanguages.length > 0 ||
+    validQualities.length > 0 ||
+    validInterests.length > 0;
+
+  // Build ordered atomic blocks for main column of active layout
+  const mainBlocks = useMemo<MainBlock[]>(() => {
+    const blocks: MainBlock[] = [];
+    if (cv.summary) {
+      blocks.push({ id: 'summary', kind: 'summary' });
+    }
+    validExperiences.forEach((_, idx) => {
+      blocks.push({ id: `exp-${idx}`, kind: 'exp', expIndex: idx });
+    });
+
+    if (isTwoColLeft || isTwoColRight) {
+      validEducation.forEach((_, idx) => {
+        blocks.push({ id: `edu-${idx}`, kind: 'edu', eduIndex: idx });
+      });
+      validProjects.forEach((_, idx) => {
+        blocks.push({ id: `proj-${idx}`, kind: 'proj', projIndex: idx });
+      });
+    } else if (isTopBanner || isSwiss) {
+      validProjects.forEach((_, idx) => {
+        blocks.push({ id: `proj-${idx}`, kind: 'proj', projIndex: idx });
+      });
+    } else if (hasLowerSingleColContent) {
+      blocks.push({ id: 'lower-grid', kind: 'lower-grid' });
+    }
+
+    return blocks;
+  }, [
+    cv.summary,
+    validExperiences,
+    validEducation,
+    validProjects,
+    isTwoColLeft,
+    isTwoColRight,
+    isTopBanner,
+    isSwiss,
+    hasLowerSingleColContent,
+  ]);
+
+  const blockById = useMemo(() => {
+    const map = new Map<string, MainBlock>();
+    mainBlocks.forEach((b) => map.set(b.id, b));
+    return map;
+  }, [mainBlocks]);
+
+  const [pages, setPages] = useState<string[][]>(() => [mainBlocks.map((b) => b.id)]);
+
+  useLayoutEffect(() => {
+    const fallbackIds = mainBlocks.map((b) => b.id);
+    if (singlePage || !measureRef.current || fallbackIds.length === 0) {
+      const key = fallbackIds.join(',');
+      if (lastPagesKeyRef.current !== key) {
+        lastPagesKeyRef.current = key;
+        setPages([fallbackIds]);
+      }
+      return;
+    }
+
+    const root = measureRef.current;
+    const headerEl = root.querySelector<HTMLElement>('[data-measure-header="true"]');
+    const topStripEl = root.querySelector<HTMLElement>('[data-measure-topstrip="true"]');
+    const expHeadingEl = root.querySelector<HTMLElement>('[data-measure-heading="exp"]');
+    const eduHeadingEl = root.querySelector<HTMLElement>('[data-measure-heading="edu"]');
+    const projHeadingEl = root.querySelector<HTMLElement>('[data-measure-heading="proj"]');
+
+    const headerH = headerEl ? headerEl.offsetHeight : 0;
+    const topStripH = topStripEl ? topStripEl.offsetHeight : 0;
+    const expHeadingH = expHeadingEl ? expHeadingEl.offsetHeight + 8 : 30;
+    const eduHeadingH = eduHeadingEl ? eduHeadingEl.offsetHeight + 8 : 30;
+    const projHeadingH = projHeadingEl ? projHeadingEl.offsetHeight + 8 : 30;
+
+    // Available height for main column blocks on Page 1 vs Page 2+
+    const padPage1Top = isTopBanner ? density.pagePadY * 0.85 : density.pagePadY;
+    const safetyBuffer = 14;
+    const page1MaxH = Math.max(
+      260,
+      A4_HEIGHT - topStripH - headerH - padPage1Top - density.pagePadY - safetyBuffer
+    );
+    const pageNextMaxH = Math.max(
+      400,
+      A4_HEIGHT - topStripH - density.pagePadY * 2 - safetyBuffer
+    );
+
+    const packed: string[][] = [[]];
+    let currentUsedH = 0;
+    let currentLimit = page1MaxH;
+    let prevKindOnPage: MainBlock['kind'] | null = null;
+    let expSeenOnPage = false;
+    let eduSeenOnPage = false;
+    let projSeenOnPage = false;
+
+    for (const block of mainBlocks) {
+      const node = root.querySelector<HTMLElement>(`[data-measure-block="${block.id}"]`);
+      const itemH = node ? node.offsetHeight : 80;
+
+      // Determine gap and whether a continuation heading is needed
+      let extraHeadingH = 0;
+      let gapBefore = 0;
+
+      if (packed[packed.length - 1].length > 0) {
+        const sameSection =
+          (block.kind === 'exp' && prevKindOnPage === 'exp') ||
+          (block.kind === 'edu' && prevKindOnPage === 'edu') ||
+          (block.kind === 'proj' && prevKindOnPage === 'proj');
+        gapBefore = sameSection ? density.itemGap : density.sectionGap;
+      }
+
+      if (block.kind === 'exp' && !expSeenOnPage) {
+        extraHeadingH = expHeadingH;
+      } else if (block.kind === 'edu' && !eduSeenOnPage) {
+        extraHeadingH = eduHeadingH;
+      } else if (block.kind === 'proj' && !projSeenOnPage) {
+        extraHeadingH = projHeadingH;
+      }
+
+      const neededIfAddedHere = gapBefore + extraHeadingH + itemH;
+
+      if (
+        packed[packed.length - 1].length > 0 &&
+        currentUsedH + neededIfAddedHere > currentLimit
+      ) {
+        // Start next A4 page cleanly without splitting any section/item
+        packed.push([block.id]);
+        currentLimit = pageNextMaxH;
+        const firstHeadingOnNewPage =
+          block.kind === 'exp'
+            ? expHeadingH
+            : block.kind === 'edu'
+            ? eduHeadingH
+            : block.kind === 'proj'
+            ? projHeadingH
+            : 0;
+        currentUsedH = firstHeadingOnNewPage + itemH;
+        prevKindOnPage = block.kind;
+        expSeenOnPage = block.kind === 'exp';
+        eduSeenOnPage = block.kind === 'edu';
+        projSeenOnPage = block.kind === 'proj';
+      } else {
+        packed[packed.length - 1].push(block.id);
+        currentUsedH += neededIfAddedHere;
+        prevKindOnPage = block.kind;
+        if (block.kind === 'exp') expSeenOnPage = true;
+        if (block.kind === 'edu') eduSeenOnPage = true;
+        if (block.kind === 'proj') projSeenOnPage = true;
+      }
+    }
+
+    const nextKey = packed.map((p) => p.join(',')).join('|');
+    if (lastPagesKeyRef.current !== nextKey) {
+      lastPagesKeyRef.current = nextKey;
+      setPages(packed);
+    }
+  }, [
+    mainBlocks,
+    singlePage,
+    layout,
+    accentColor,
+    showAvatar,
+    density,
+    isTopBanner,
+    isTwoColLeft,
+    isTwoColRight,
+    isSwiss,
+    contactItems.length,
+    cv.fullName,
+    cv.headline,
+  ]);
+
+  const effectivePages = useMemo(
+    () => (singlePage ? [mainBlocks.map((b) => b.id)] : pages),
+    [singlePage, mainBlocks, pages]
+  );
+
+  const SectionHeading = ({
+    title,
+    icon: Icon,
+    onDark = false,
+    compact = false,
+  }: {
+    title: string;
+    icon: React.ComponentType<{ className?: string }>;
+    onDark?: boolean;
+    compact?: boolean;
+  }) => (
+    <div
+      className={`flex items-center gap-2 border-b ${compact ? 'pb-1 mb-2' : 'pb-1.5 mb-2.5'}`}
+      style={{
+        borderColor: onDark ? 'rgba(255,255,255,0.28)' : `${accentColor}45`,
+      }}
+    >
+      <span
+        className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+        style={{
+          backgroundColor: onDark ? 'rgba(255,255,255,0.18)' : `${accentColor}16`,
+          color: onDark ? '#ffffff' : accentColor,
+        }}
+      >
+        <Icon className="w-3 h-3" />
+      </span>
+      <h3
+        className={`text-[11.5px] font-extrabold uppercase tracking-[0.08em] ${headingFontClass}`}
+        style={{ color: onDark ? '#ffffff' : accentColor }}
+      >
+        {title}
+      </h3>
+    </div>
+  );
+
+  const renderSummary = (boxed = false) => {
+    if (!cv.summary) return null;
+    return (
+      <section>
+        <SectionHeading title="Profil professionnel" icon={User} />
+        <p
+          className={`text-slate-700 ${boxed ? 'p-3 rounded-lg border' : ''}`}
+          style={{
+            ...summaryTextStyle,
+            ...(boxed
+              ? {
+                  backgroundColor: `${accentColor}09`,
+                  borderColor: `${accentColor}28`,
+                }
+              : {}),
+          }}
+        >
+          {cv.summary}
+        </p>
+      </section>
+    );
+  };
+
+  const renderExperienceItem = (expIdx: number, compactCards = false) => {
+    const exp = validExperiences[expIdx];
+    if (!exp) return null;
+    return (
+      <div
+        key={expIdx}
+        className={isCardSections || compactCards ? 'p-2.5 rounded-lg border relative' : 'relative'}
+        style={
+          isCardSections || compactCards
+            ? {
+                backgroundColor: `${accentColor}06`,
+                borderColor: `${accentColor}22`,
+              }
+            : undefined
+        }
+      >
+        {isTimeline && (
+          <span
+            className="absolute -left-[25px] top-1.5 w-3 h-3 rounded-full border-2 border-white shadow-xs"
+            style={{ backgroundColor: accentColor }}
+          />
+        )}
+        <div className="flex items-baseline justify-between gap-2">
+          <p className="font-bold text-slate-900 leading-snug" style={expTitleStyle}>
+            {exp.role || 'Poste'}
+          </p>
+          {exp.period && (
+            <span
+              className="text-[10px] font-semibold px-2 py-0.5 rounded whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: `${accentColor}12`,
+                color: accentColor,
+              }}
+            >
+              {exp.period}
+            </span>
+          )}
+        </div>
+        {(exp.company || exp.location) && (
+          <p className="font-semibold mt-0.5" style={{ ...metaTextStyle, color: accentColor }}>
+            {exp.company}
+            {exp.company && exp.location ? ' — ' : ''}
+            <span className="text-slate-600 font-medium">{exp.location}</span>
+          </p>
+        )}
+        {exp.highlights?.filter(Boolean).length > 0 && (
+          <ul className="mt-1.5 space-y-1 text-slate-700" style={bodyTextStyle}>
+            {exp.highlights.filter(Boolean).map((h, i) => (
+              <li key={i} className="flex items-start gap-1.5">
+                <span
+                  className="w-1.5 h-1.5 rounded-full mt-[6px] shrink-0"
+                  style={{ backgroundColor: accentColor }}
+                />
+                <span>{h}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  };
+
+  const renderEducationItem = (eduIdx: number, inCard = false) => {
+    const edu = validEducation[eduIdx];
+    if (!edu) return null;
+    return (
+      <div
+        key={eduIdx}
+        className={inCard ? 'p-2.5 rounded-lg border' : ''}
+        style={
+          inCard
+            ? { backgroundColor: `${accentColor}06`, borderColor: `${accentColor}22` }
+            : undefined
+        }
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <p className="font-bold text-slate-900 leading-snug" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
+            {edu.degree || 'Diplôme'}
+          </p>
+          {edu.period && (
+            <span className="text-[10px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+              {edu.period}
+            </span>
+          )}
+        </div>
+        {edu.school && (
+          <p className="font-semibold mt-0.5" style={{ ...metaTextStyle, color: accentColor }}>
+            {edu.school}
+          </p>
+        )}
+        {edu.details && (
+          <p className="text-slate-600 mt-0.5" style={metaTextStyle}>
+            {edu.details}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const renderProjectItem = (projIdx: number) => {
+    const proj = validProjects[projIdx];
+    if (!proj) return null;
+    return (
+      <div
+        key={projIdx}
+        className="p-2.5 rounded-lg border"
+        style={{
+          backgroundColor: `${accentColor}07`,
+          borderColor: `${accentColor}24`,
+        }}
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <p className="font-bold text-slate-900" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
+            {proj.title}
+            {proj.role ? (
+              <span className="font-semibold" style={{ color: accentColor }}>
+                {' '}
+                · {proj.role}
+              </span>
+            ) : null}
+          </p>
+          {proj.period && (
+            <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+              {proj.period}
+            </span>
+          )}
+        </div>
+        {proj.description && (
+          <p className="text-slate-700 mt-0.5" style={bodyTextStyle}>
+            {proj.description}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const renderEducationAll = (inCard = false) => {
+    if (validEducation.length === 0) return null;
+    return (
+      <section>
+        <SectionHeading title="Formation" icon={GraduationCap} />
+        <div className="flex flex-col" style={{ gap: `${Math.max(8, density.itemGap - 1)}px` }}>
+          {validEducation.map((_, idx) => renderEducationItem(idx, inCard))}
+        </div>
+      </section>
+    );
+  };
+
+  const renderProjectsAll = () => {
+    if (validProjects.length === 0) return null;
+    return (
+      <section>
+        <SectionHeading title="Projets clés & réalisations" icon={FolderKanban} />
+        <div className="flex flex-col" style={{ gap: `${Math.max(8, density.itemGap - 2)}px` }}>
+          {validProjects.map((_, idx) => renderProjectItem(idx))}
+        </div>
+      </section>
+    );
+  };
+
+  const renderSkillsBlock = (inDarkSidebar = false, styleVariant: 'bars' | 'dots' | 'pills' = 'bars') => {
+    if (resolvedSkillLevels.length === 0) return null;
+    return (
+      <section>
+        <SectionHeading title="Compétences" icon={Sparkles} onDark={inDarkSidebar} compact />
+        {styleVariant === 'dots' && !inDarkSidebar ? (
+          <div className="space-y-1.5">
+            {resolvedSkillLevels.map((sk, idx) => {
+              const filledDots = Math.max(1, Math.min(5, Math.round(sk.level / 20)));
+              return (
+                <div key={idx} className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-800 truncate" style={metaTextStyle}>
+                    {sk.name}
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {[1, 2, 3, 4, 5].map((dot) => (
+                      <span
+                        key={dot}
+                        className="w-2 h-2 rounded-full"
+                        style={{
+                          backgroundColor: dot <= filledDots ? accentColor : `${accentColor}22`,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : styleVariant === 'pills' && !inDarkSidebar ? (
+          <div className="grid grid-cols-2 gap-1.5">
+            {resolvedSkillLevels.map((sk, idx) => (
+              <div
+                key={idx}
+                className="px-2 py-1.5 rounded-md border"
+                style={{
+                  borderColor: `${accentColor}28`,
+                  backgroundColor: `${accentColor}0A`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-slate-800">
+                  <span className="truncate">{sk.name}</span>
+                  <span style={{ color: accentColor }}>{sk.level}%</span>
+                </div>
+                <div
+                  className="mt-1 h-1 rounded-full overflow-hidden"
+                  style={{ backgroundColor: `${accentColor}20` }}
+                >
+                  <div
+                    className="h-full rounded-full"
+                    style={{ width: `${sk.level}%`, backgroundColor: accentColor }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            {resolvedSkillLevels.map((sk, idx) => (
+              <div key={idx}>
+                <div className="flex items-center justify-between gap-2" style={metaTextStyle}>
+                  <span className={`truncate font-medium ${inDarkSidebar ? 'text-white/95' : 'text-slate-800'}`}>
+                    {sk.name}
+                  </span>
+                  <span
+                    className={`text-[9.5px] font-semibold shrink-0 ${
+                      inDarkSidebar ? 'text-white/75' : 'text-slate-500'
+                    }`}
+                  >
+                    {sk.level}%
+                  </span>
+                </div>
+                <div
+                  className="mt-1 h-1.5 w-full rounded-full overflow-hidden"
+                  style={{
+                    backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.2)' : `${accentColor}1E`,
+                  }}
+                >
+                  <div
+                    className="h-full rounded-full"
+                    style={{
+                      width: `${sk.level}%`,
+                      backgroundColor:
+                        inDarkSidebar && layout === 'creative-ribbon'
+                          ? accentColor
+                          : inDarkSidebar
+                          ? '#ffffff'
+                          : accentColor,
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  const renderLanguageItems = (
+    inDarkSidebar: boolean,
+    styleVariant: 'bars' | 'dots' | 'pills' = 'bars'
+  ) => (
+    <div className="space-y-1.5">
+      {validLanguages.map((rawLang, idx) => {
+        const { display, dots, pct, hasLevel } = formatLanguageDisplayLabel(rawLang);
+        if (styleVariant === 'dots' && !inDarkSidebar) {
+          return (
+            <div key={idx} className="flex items-center justify-between gap-2">
+              <span className="text-slate-700 font-medium leading-snug" style={metaTextStyle}>
+                {display}
+              </span>
+              {hasLevel && (
+                <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((dot) => (
+                    <span
+                      key={dot}
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{
+                        backgroundColor: dot <= dots ? accentColor : `${accentColor}22`,
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div key={idx}>
+            <p
+              className={`leading-snug ${inDarkSidebar ? 'text-white/95' : 'text-slate-700 font-medium'}`}
+              style={metaTextStyle}
+            >
+              {display}
+            </p>
+            {hasLevel && (
+              <div
+                className="mt-1 h-1 w-full rounded-full overflow-hidden"
+                style={{
+                  backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.2)' : `${accentColor}1E`,
+                }}
+              >
+                <div
+                  className="h-full rounded-full"
+                  style={{
+                    width: `${pct}%`,
+                    backgroundColor:
+                      inDarkSidebar && layout === 'creative-ribbon'
+                        ? accentColor
+                        : inDarkSidebar
+                        ? 'rgba(255,255,255,0.88)'
+                        : accentColor,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderSidebarMetaSections = (inDarkSidebar = false, skillVariant: 'bars' | 'dots' | 'pills' = 'bars') => (
+    <div className="flex flex-col" style={{ gap: `${Math.max(12, density.sectionGap - 2)}px` }}>
+      {renderSkillsBlock(inDarkSidebar, skillVariant)}
+
+      {validLanguages.length > 0 && (
+        <section>
+          <SectionHeading title="Langues" icon={Languages} onDark={inDarkSidebar} compact />
+          {renderLanguageItems(inDarkSidebar, skillVariant)}
+        </section>
+      )}
+
+      {validQualities.length > 0 && (
+        <section>
+          <SectionHeading title="Qualités clés" icon={CheckCircle2} onDark={inDarkSidebar} compact />
+          <div className="flex flex-wrap gap-1.5">
+            {validQualities.map((q, idx) => (
+              <span
+                key={idx}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-md"
+                style={{
+                  backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.16)' : `${accentColor}12`,
+                  color: inDarkSidebar ? '#ffffff' : accentColor,
+                  border: inDarkSidebar
+                    ? '1px solid rgba(255,255,255,0.24)'
+                    : `1px solid ${accentColor}30`,
+                }}
+              >
+                {q}
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {validCertifications.length > 0 && (
+        <section>
+          <SectionHeading title="Certifications" icon={Award} onDark={inDarkSidebar} compact />
+          <div className="space-y-1">
+            {validCertifications.map((cert, idx) => (
+              <p
+                key={idx}
+                className={inDarkSidebar ? 'text-white/90' : 'text-slate-700'}
+                style={metaTextStyle}
+              >
+                • {cert}
+              </p>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {validInterests.length > 0 && (
+        <section>
+          <SectionHeading title="Centres d’intérêt" icon={Heart} onDark={inDarkSidebar} compact />
+          <p
+            className={inDarkSidebar ? 'text-white/85' : 'text-slate-700'}
+            style={metaTextStyle}
+          >
+            {validInterests.join('  ·  ')}
+          </p>
+        </section>
+      )}
+    </div>
+  );
+
+  const renderSingleColLowerGrid = () => {
+    if (!hasLowerSingleColContent) return null;
+    return (
+      <div className="grid grid-cols-12 gap-5 pt-2.5 border-t border-slate-200/80">
+        <div className="col-span-6 flex flex-col" style={{ gap: `${Math.max(10, density.itemGap + 2)}px` }}>
+          {renderEducationAll(isCardSections)}
+          {renderProjectsAll()}
+          {validCertifications.length > 0 && (
+            <section>
+              <SectionHeading title="Certifications" icon={Award} compact />
+              <div className="space-y-1">
+                {validCertifications.map((cert, idx) => (
+                  <p key={idx} className="text-slate-700" style={metaTextStyle}>
+                    • {cert}
+                  </p>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="col-span-6 flex flex-col" style={{ gap: `${Math.max(10, density.itemGap + 2)}px` }}>
+          {renderSkillsBlock(false, isCardSections || isAts ? 'pills' : 'dots')}
+          {validLanguages.length > 0 && (
+            <section>
+              <SectionHeading title="Langues" icon={Languages} compact />
+              {renderLanguageItems(false, isCardSections || isAts ? 'bars' : 'dots')}
+            </section>
+          )}
+
+          {validQualities.length > 0 && (
+            <section>
+              <SectionHeading title="Qualités" icon={CheckCircle2} compact />
+              <div className="flex flex-wrap gap-1.5">
+                {validQualities.map((q, idx) => (
+                  <span
+                    key={idx}
+                    className="text-[9.5px] font-semibold px-1.5 py-0.5 rounded"
+                    style={{
+                      backgroundColor: `${accentColor}12`,
+                      color: accentColor,
+                    }}
+                  >
+                    {q}
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {validInterests.length > 0 && (
+            <section>
+              <SectionHeading title="Centres d’intérêt" icon={Heart} compact />
+              <p className="text-slate-700" style={metaTextStyle}>
+                {validInterests.join('  ·  ')}
+              </p>
+            </section>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Render an ordered list of block IDs assigned to a given page cleanly with grouped headings
+  const renderPageBlocks = (
+    ids: string[],
+    opts: { boxedSummary: boolean; compactExpCards: boolean; compactEduCards?: boolean }
+  ) => {
+    const resolved = ids
+      .map((id) => blockById.get(id))
+      .filter((b): b is MainBlock => Boolean(b));
+
+    type Segment =
+      | { type: 'single'; block: MainBlock }
+      | { type: 'exp-group'; blocks: Extract<MainBlock, { kind: 'exp' }>[] }
+      | { type: 'edu-group'; blocks: Extract<MainBlock, { kind: 'edu' }>[] }
+      | { type: 'proj-group'; blocks: Extract<MainBlock, { kind: 'proj' }>[] };
+
+    const segments: Segment[] = [];
+    for (const b of resolved) {
+      const last = segments[segments.length - 1];
+      if (b.kind === 'exp') {
+        if (last && last.type === 'exp-group') last.blocks.push(b);
+        else segments.push({ type: 'exp-group', blocks: [b] });
+      } else if (b.kind === 'edu') {
+        if (last && last.type === 'edu-group') last.blocks.push(b);
+        else segments.push({ type: 'edu-group', blocks: [b] });
+      } else if (b.kind === 'proj') {
+        if (last && last.type === 'proj-group') last.blocks.push(b);
+        else segments.push({ type: 'proj-group', blocks: [b] });
+      } else {
+        segments.push({ type: 'single', block: b });
+      }
+    }
+
+    return (
+      <div className="flex flex-col" style={{ gap: `${density.sectionGap}px` }}>
+        {segments.map((seg, sIdx) => {
+          if (seg.type === 'single') {
+            if (seg.block.kind === 'summary') {
+              return <React.Fragment key={`s-${sIdx}`}>{renderSummary(opts.boxedSummary)}</React.Fragment>;
+            }
+            if (seg.block.kind === 'lower-grid') {
+              return <React.Fragment key={`lg-${sIdx}`}>{renderSingleColLowerGrid()}</React.Fragment>;
+            }
+            return null;
+          }
+
+          if (seg.type === 'exp-group') {
+            const isCont = seg.blocks[0].expIndex > 0;
+            return (
+              <section key={`eg-${sIdx}`}>
+                <SectionHeading
+                  title={isCont ? 'Expériences professionnelles (suite)' : 'Expériences professionnelles'}
+                  icon={Briefcase}
+                />
+                <div
+                  className={isTimeline ? 'relative pl-4.5 border-l-2 flex flex-col' : 'flex flex-col'}
+                  style={{
+                    gap: `${density.itemGap}px`,
+                    ...(isTimeline ? { borderColor: `${accentColor}45` } : {}),
+                  }}
+                >
+                  {seg.blocks.map((eb) => renderExperienceItem(eb.expIndex, opts.compactExpCards))}
+                </div>
+              </section>
+            );
+          }
+
+          if (seg.type === 'edu-group') {
+            const isCont = seg.blocks[0].eduIndex > 0;
+            return (
+              <section key={`edug-${sIdx}`}>
+                <SectionHeading title={isCont ? 'Formation (suite)' : 'Formation'} icon={GraduationCap} />
+                <div className="flex flex-col" style={{ gap: `${Math.max(8, density.itemGap - 1)}px` }}>
+                  {seg.blocks.map((ed) => renderEducationItem(ed.eduIndex, opts.compactEduCards))}
+                </div>
+              </section>
+            );
+          }
+
+          if (seg.type === 'proj-group') {
+            const isCont = seg.blocks[0].projIndex > 0;
+            return (
+              <section key={`pg-${sIdx}`}>
+                <SectionHeading
+                  title={isCont ? 'Projets clés & réalisations (suite)' : 'Projets clés & réalisations'}
+                  icon={FolderKanban}
+                />
+                <div className="flex flex-col" style={{ gap: `${Math.max(8, density.itemGap - 2)}px` }}>
+                  {seg.blocks.map((pr) => renderProjectItem(pr.projIndex))}
+                </div>
+              </section>
+            );
+          }
+
+          return null;
+        })}
+      </div>
+    );
+  };
+
+  // Shared Headers for Page 1 & Measurement
+  const twoColRightHeader = (
+    <header className="pb-3.5 border-b-2" style={{ borderColor: accentColor }}>
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className={`text-[25px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
+            {cv.fullName || 'Votre Nom Complet'}
+          </h1>
+          <p className="text-[13px] font-bold mt-1" style={{ color: accentColor }}>
+            {cv.headline || 'Titre du poste visé'}
+          </p>
+        </div>
+        {showAvatar && (
+          <AvatarBlock
+            cv={cv}
+            accentColor={accentColor}
+            shape="rounded"
+            sizeClass="w-24 h-24"
+            priority={priority}
+          />
+        )}
+      </div>
+      {contactItems.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-600">
+          {contactItems.map(({ icon: Icon, label }, i) => (
+            <span key={i} className="inline-flex items-center gap-1.5">
+              <span style={{ color: accentColor }}>
+                <Icon className="w-3 h-3" />
+              </span>
+              <span>{label}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </header>
+  );
+
+  const topBannerHeader = (
+    <header
+      className="px-7 py-6 text-white flex items-center justify-between gap-5 shrink-0"
+      style={{
+        backgroundColor: layout === 'split-header' ? '#0F172A' : accentColor,
+        borderBottom:
+          layout === 'split-header'
+            ? `6px solid ${accentColor}`
+            : '4px solid rgba(255,255,255,0.2)',
+      }}
+    >
+      <div className="min-w-0 flex-1">
+        <h1 className={`text-[27px] font-extrabold tracking-tight leading-tight ${headingFontClass}`}>
+          {cv.fullName || 'Votre Nom Complet'}
+        </h1>
+        <p
+          className="text-[13.5px] font-semibold mt-1"
+          style={{
+            color: layout === 'split-header' ? '#E2E8F0' : 'rgba(255,255,255,0.92)',
+          }}
+        >
+          {cv.headline || 'Titre du poste visé'}
+        </p>
+        {contactItems.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[10.5px] text-white/90">
+            {contactItems.map(({ icon: Icon, label }, i) => (
+              <span key={i} className="inline-flex items-center gap-1.5">
+                <Icon className="w-3.5 h-3.5 text-white/80 shrink-0" />
+                <span>{label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      {showAvatar && (
+        <AvatarBlock
+          cv={cv}
+          accentColor={accentColor}
+          shape={layout === 'split-header' ? 'rounded' : 'circle'}
+          sizeClass="w-24 h-24"
+          onDark
+          priority={priority}
+        />
+      )}
+    </header>
+  );
+
+  const editorialHeader = (
+    <header
+      className={`pb-3.5 ${
+        isSwiss
+          ? 'grid grid-cols-12 items-end gap-4 border-b-2'
+          : isAts || isCardSections
+          ? 'p-4 rounded-xl border flex items-center justify-between gap-4'
+          : 'border-b-2 flex items-center justify-between gap-4'
+      }`}
+      style={{
+        borderColor: isAts || isCardSections ? `${accentColor}30` : accentColor,
+        backgroundColor: isAts || isCardSections ? `${accentColor}0A` : undefined,
+      }}
+    >
+      <div className={isSwiss ? 'col-span-8' : 'min-w-0 flex-1'}>
+        <h1 className={`text-[26px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
+          {cv.fullName || 'Votre Nom Complet'}
+        </h1>
+        <p className="text-[13px] font-bold mt-0.5" style={{ color: accentColor }}>
+          {cv.headline || 'Titre du poste visé'}
+        </p>
+        {!isSwiss && contactItems.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-700">
+            {contactItems.map(({ icon: Icon, label }, i) => (
+              <span key={i} className="inline-flex items-center gap-1.5">
+                <span style={{ color: accentColor }}>
+                  <Icon className="w-3 h-3 shrink-0" />
+                </span>
+                <span>{label}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {isSwiss && (
+        <div className="col-span-4 text-right text-[10px] text-slate-700 space-y-1">
+          {contactItems.map(({ icon: Icon, label }, i) => (
+            <div key={i} className="flex items-center justify-end gap-1.5">
+              <span className="truncate">{label}</span>
+              <span style={{ color: accentColor }}>
+                <Icon className="w-3 h-3 shrink-0" />
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {showAvatar && (
+        <AvatarBlock
+          cv={cv}
+          accentColor={accentColor}
+          shape={isPhotoSquareTop ? 'square' : 'rounded'}
+          sizeClass="w-24 h-24"
+          priority={priority}
+        />
+      )}
+    </header>
+  );
+
+  const renderPageSheet = (pageBlockIds: string[], pageIndex: number) => {
+    const isFirstPage = pageIndex === 0;
+
+    return (
+      <div
+        key={`page-${pageIndex}`}
+        data-cv-page="true"
+        className={`relative w-[794px] h-[1123px] bg-white text-slate-900 overflow-hidden select-none ${rootFontClass}`}
+      >
+        {/* Creative vertical left ribbon spans full height on every page */}
+        {layout === 'creative-ribbon' && (
+          <div
+            className="absolute left-0 top-0 bottom-0 w-3.5 z-10 flex flex-col items-center pt-7"
+            style={{ backgroundColor: accentColor }}
+          >
+            {isFirstPage && <span className="w-2 h-2 rounded-full bg-white/90" />}
+          </div>
+        )}
+
+        {/* LAYOUT 1 & 2: TWO-COLUMN LEFT OR TWO-COLUMN RIGHT */}
+        {(isTwoColLeft || isTwoColRight) && (
+          <div className={`grid grid-cols-12 h-full ${layout === 'creative-ribbon' ? 'pl-3.5' : ''}`}>
+            {isTwoColLeft && (
+              <aside
+                className="col-span-4 px-5 text-white flex flex-col justify-start h-full"
+                style={{
+                  backgroundColor: layout === 'creative-ribbon' ? '#0F172A' : accentColor,
+                  paddingTop: density.pagePadY,
+                  paddingBottom: density.pagePadY,
+                  gap: `${density.sectionGap}px`,
+                }}
+              >
+                {isFirstPage && (
+                  <>
+                    <div className="flex flex-col" style={{ gap: `${Math.max(10, density.itemGap)}px` }}>
+                      {showAvatar && (
+                        <div className="flex justify-center pt-1">
+                          <AvatarBlock
+                            cv={cv}
+                            accentColor={accentColor}
+                            shape={layout === 'photo-circle-left' ? 'circle' : 'rounded'}
+                            sizeClass="w-28 h-28"
+                            onDark
+                            priority={priority}
+                          />
+                        </div>
+                      )}
+
+                      <div className={showAvatar ? 'text-center' : 'text-left pt-1'}>
+                        <h1 className={`text-[21px] font-extrabold leading-tight tracking-tight ${headingFontClass}`}>
+                          {cv.fullName || 'Votre Nom Complet'}
+                        </h1>
+                        <p className="mt-1.5 text-[11.5px] font-semibold text-white/90 leading-snug">
+                          {cv.headline || 'Titre du poste visé'}
+                        </p>
+                      </div>
+
+                      {contactItems.length > 0 && (
+                        <div className="space-y-1.5 text-[10px] text-white/90 border-t border-white/25 pt-3">
+                          {contactItems.map(({ icon: Icon, label }, i) => (
+                            <div key={i} className="flex items-start gap-2">
+                              <Icon className="w-3.5 h-3.5 text-white/80 shrink-0 mt-0.5" />
+                              <span className="break-all leading-snug">{label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {renderSidebarMetaSections(true, 'bars')}
+                  </>
+                )}
+              </aside>
+            )}
+
+            <main
+              className="col-span-8 px-7 flex flex-col justify-start h-full overflow-hidden"
+              style={{
+                paddingTop: density.pagePadY,
+                paddingBottom: density.pagePadY,
+                gap: `${density.sectionGap}px`,
+              }}
+            >
+              {isFirstPage && isTwoColRight && twoColRightHeader}
+              {renderPageBlocks(pageBlockIds, {
+                boxedSummary: true,
+                compactExpCards: layout === 'creative-ribbon',
+              })}
+            </main>
+
+            {isTwoColRight && (
+              <aside
+                className="col-span-4 px-5 text-white flex flex-col justify-start h-full"
+                style={{
+                  backgroundColor: accentColor,
+                  paddingTop: density.pagePadY,
+                  paddingBottom: density.pagePadY,
+                  gap: `${density.sectionGap}px`,
+                }}
+              >
+                {isFirstPage && renderSidebarMetaSections(true, 'bars')}
+              </aside>
+            )}
+          </div>
+        )}
+
+        {/* LAYOUT 3: TOP BANNER & SPLIT HEADER */}
+        {isTopBanner && (
+          <div className="flex flex-col h-full">
+            {isFirstPage ? (
+              topBannerHeader
+            ) : (
+              <div
+                className="h-2 w-full shrink-0"
+                style={{ backgroundColor: layout === 'split-header' ? '#0F172A' : accentColor }}
+              />
+            )}
+
+            <div
+              className="px-7 grid grid-cols-12 gap-6 flex-1 overflow-hidden"
+              style={{
+                paddingTop: isFirstPage ? Math.round(density.pagePadY * 0.85) : density.pagePadY,
+                paddingBottom: density.pagePadY,
+              }}
+            >
+              <div className="col-span-8 flex flex-col justify-start h-full">
+                {renderPageBlocks(pageBlockIds, {
+                  boxedSummary: true,
+                  compactExpCards: false,
+                })}
+              </div>
+
+              <div
+                className="col-span-4 rounded-xl p-4 flex flex-col justify-start h-full border"
+                style={{
+                  backgroundColor: `${accentColor}08`,
+                  borderColor: `${accentColor}24`,
+                  gap: `${density.sectionGap}px`,
+                }}
+              >
+                {isFirstPage && (
+                  <>
+                    {renderEducationAll()}
+                    {renderSidebarMetaSections(false, 'bars')}
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* LAYOUT 4: SINGLE / EDITORIAL / SWISS / TIMELINE / CARDS / ATS / PHOTO-SQUARE */}
+        {!isTwoColLeft && !isTwoColRight && !isTopBanner && (
+          <div className="flex flex-col h-full">
+            <div className="h-2 w-full shrink-0" style={{ backgroundColor: accentColor }} />
+
+            <div
+              className="px-7 flex flex-col justify-start flex-1 overflow-hidden"
+              style={{
+                paddingTop: density.pagePadY,
+                paddingBottom: density.pagePadY,
+                gap: `${density.sectionGap}px`,
+              }}
+            >
+              {isFirstPage && editorialHeader}
+
+              {isSwiss ? (
+                <div className="grid grid-cols-12 gap-5 flex-1">
+                  <div
+                    className="col-span-4 rounded-xl p-3.5 border flex flex-col justify-start h-full"
+                    style={{
+                      backgroundColor: `${accentColor}07`,
+                      borderColor: `${accentColor}22`,
+                      gap: `${density.sectionGap}px`,
+                    }}
+                  >
+                    {isFirstPage && (
+                      <>
+                        {renderEducationAll()}
+                        {renderSidebarMetaSections(false, 'dots')}
+                      </>
+                    )}
+                  </div>
+                  <div className="col-span-8 flex flex-col justify-start">
+                    {renderPageBlocks(pageBlockIds, {
+                      boxedSummary: true,
+                      compactExpCards: false,
+                    })}
+                  </div>
+                </div>
+              ) : (
+                renderPageBlocks(pageBlockIds, {
+                  boxedSummary: isCardSections || isPhotoSquareTop,
+                  compactExpCards: isCardSections,
+                  compactEduCards: isCardSections,
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* WATERMARK OVERLAY WHEN LOCKED */}
+        {showWatermark && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center overflow-hidden bg-white/10">
+            <div className="grid grid-cols-2 gap-20 -rotate-30 opacity-20 select-none">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="text-center">
+                  <span className="text-4xl font-extrabold tracking-widest text-slate-900 font-display uppercase">
+                    Elite CV
+                  </span>
+                  <p className="text-[11px] font-semibold tracking-wider text-slate-700 uppercase">
+                    Aperçu protégé
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Hidden offscreen DOM measurement block to calculate exact page splits without clipping any section
+  const measurementBox = !singlePage ? (
+    <div
+      ref={measureRef}
+      aria-hidden="true"
+      className={`fixed -left-[14000px] top-0 w-[794px] bg-white pointer-events-none opacity-0 ${rootFontClass}`}
+    >
+      {/* Top strip height reference */}
+      {(isTopBanner || (!isTwoColLeft && !isTwoColRight)) && (
+        <div data-measure-topstrip="true" className="h-2 w-full" />
+      )}
+
+      {/* Exact header height reference matching active layout */}
+      {isTwoColRight && (
+        <div className="grid grid-cols-12">
+          <div className="col-span-8 px-7" data-measure-header="true">
+            {twoColRightHeader}
+          </div>
+        </div>
+      )}
+      {isTopBanner && <div data-measure-header="true">{topBannerHeader}</div>}
+      {!isTwoColLeft && !isTwoColRight && !isTopBanner && (
+        <div className="px-7" data-measure-header="true">
+          {editorialHeader}
+        </div>
+      )}
+
+      {/* Section headings height reference */}
+      <div className="w-[460px]">
+        <div data-measure-heading="exp">
+          <SectionHeading title="Expériences professionnelles" icon={Briefcase} />
+        </div>
+        <div data-measure-heading="edu">
+          <SectionHeading title="Formation" icon={GraduationCap} />
+        </div>
+        <div data-measure-heading="proj">
+          <SectionHeading title="Projets clés & réalisations" icon={FolderKanban} />
+        </div>
+      </div>
+
+      {/* Main blocks rendered inside the exact same column width as the target template */}
+      {(isTwoColLeft || isTwoColRight) && (
+        <div className={`grid grid-cols-12 ${layout === 'creative-ribbon' ? 'pl-3.5' : ''}`}>
+          <div className="col-span-8 px-7">
+            {mainBlocks.map((b) => (
+              <div key={b.id} data-measure-block={b.id}>
+                {b.kind === 'summary' && renderSummary(true)}
+                {b.kind === 'exp' && (
+                  <div className={isTimeline ? 'pl-4.5' : ''}>
+                    {renderExperienceItem(b.expIndex, layout === 'creative-ribbon')}
+                  </div>
+                )}
+                {b.kind === 'edu' && renderEducationItem(b.eduIndex)}
+                {b.kind === 'proj' && renderProjectItem(b.projIndex)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isTopBanner && (
+        <div className="px-7 grid grid-cols-12 gap-6">
+          <div className="col-span-8">
+            {mainBlocks.map((b) => (
+              <div key={b.id} data-measure-block={b.id}>
+                {b.kind === 'summary' && renderSummary(true)}
+                {b.kind === 'exp' && renderExperienceItem(b.expIndex, false)}
+                {b.kind === 'proj' && renderProjectItem(b.projIndex)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {isSwiss && (
+        <div className="px-7 grid grid-cols-12 gap-5">
+          <div className="col-span-8 col-start-5">
+            {mainBlocks.map((b) => (
+              <div key={b.id} data-measure-block={b.id}>
+                {b.kind === 'summary' && renderSummary(true)}
+                {b.kind === 'exp' && renderExperienceItem(b.expIndex, false)}
+                {b.kind === 'proj' && renderProjectItem(b.projIndex)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!isTwoColLeft && !isTwoColRight && !isTopBanner && !isSwiss && (
+        <div className="px-7">
+          {mainBlocks.map((b) => (
+            <div key={b.id} data-measure-block={b.id}>
+              {b.kind === 'summary' && renderSummary(isCardSections || isPhotoSquareTop)}
+              {b.kind === 'exp' && (
+                <div className={isTimeline ? 'pl-4.5' : ''}>
+                  {renderExperienceItem(b.expIndex, isCardSections)}
+                </div>
+              )}
+              {b.kind === 'lower-grid' && renderSingleColLowerGrid()}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const sheets = (
+    <div ref={cvRef} className="flex flex-col" style={{ gap: `${PAGE_GAP_PX}px` }}>
+      {effectivePages.map((pageIds, pIdx) => renderPageSheet(pageIds, pIdx))}
+    </div>
+  );
+
+  if (fixedA4Width) {
+    return (
+      <>
+        {measurementBox}
+        {sheets}
+      </>
+    );
+  }
+
+  const pageCount = effectivePages.length;
+  const totalHeightPx = pageCount * A4_HEIGHT + Math.max(0, pageCount - 1) * PAGE_GAP_PX;
+
+  return (
+    <>
+      {measurementBox}
+      <div className="space-y-2">
+        <div
+          ref={wrapperRef}
+          className={`relative w-full overflow-hidden rounded-sm shadow-sm border border-slate-200 ${
+            pageCount > 1 ? 'bg-slate-200/75' : 'bg-white'
+          }`}
+          style={{
+            height: responsiveScale > 0 ? Math.ceil(totalHeightPx * responsiveScale) : undefined,
+            aspectRatio: pageCount === 1 ? '794 / 1123' : undefined,
+          }}
+        >
+          <div
+            className="origin-top-left"
+            style={{
+              width: A4_WIDTH,
+              height: totalHeightPx,
+              transform: `scale(${responsiveScale})`,
+            }}
+          >
+            {sheets}
+          </div>
+        </div>
+        {pageCount > 1 && (
+          <p className="text-center text-[11px] font-medium text-slate-500">
+            CV sur {pageCount} pages A4 (pagination automatique sans coupure de section)
+          </p>
+        )}
+      </div>
+    </>
+  );
+};

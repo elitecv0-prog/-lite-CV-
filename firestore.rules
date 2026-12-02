@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helper Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPrivateToken(token) {
+      return token is string && token.size() >= 24 && token.size() <= 64 && token.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Strict single administrator check: verified email only, no self-registration
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'elitecv0@gmail.com';
+    }
+
+    function isValidHomeSettings(data) {
+      return data.keys().hasAll(['heroTitle', 'heroSubtitle', 'slides', 'updatedAt'])
+        && data.keys().hasOnly(['heroTitle', 'heroSubtitle', 'helpTitle', 'helpContent', 'publicAppUrl', 'slides', 'updatedAt'])
+        && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 120
+        && data.heroSubtitle is string && data.heroSubtitle.size() <= 240
+        && (!('helpTitle' in data) || (data.helpTitle is string && data.helpTitle.size() <= 120))
+        && (!('helpContent' in data) || (data.helpContent is string && data.helpContent.size() <= 4000))
+        && (!('publicAppUrl' in data) || (data.publicAppUrl is string && data.publicAppUrl.size() <= 300))
+        && data.slides is list && data.slides.size() >= 1 && data.slides.size() <= 6
+        && data.slides[0] is map
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCommerceSettings(data) {
+      return data.keys().hasAll(['primaryCurrency', 'fcfaPerEur', 'fcfaPerUsd', 'paymentMethodsText', 'whatsappNumber', 'updatedAt'])
+        && data.keys().hasOnly(['primaryCurrency', 'secondaryCurrencies', 'fcfaPerEur', 'fcfaPerUsd', 'paymentMethodsText', 'whatsappNumber', 'paymentNote', 'updatedAt'])
+        && data.primaryCurrency in ['FCFA', 'EUR', 'USD']
+        && (!('secondaryCurrencies' in data) || (data.secondaryCurrencies is list && data.secondaryCurrencies.size() <= 3 && (data.secondaryCurrencies.size() == 0 || data.secondaryCurrencies[0] is string)))
+        && data.fcfaPerEur is number && data.fcfaPerEur > 0 && data.fcfaPerEur <= 100000
+        && data.fcfaPerUsd is number && data.fcfaPerUsd > 0 && data.fcfaPerUsd <= 100000
+        && data.paymentMethodsText is string && data.paymentMethodsText.size() <= 1500
+        && data.whatsappNumber is string && data.whatsappNumber.size() <= 40
+        && (!('paymentNote' in data) || (data.paymentNote is string && data.paymentNote.size() <= 500))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOffer(data) {
+      return data.keys().hasAll(['title', 'priceLabel', 'priceAmount', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'sortOrder', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
+        && data.priceAmount is number && data.priceAmount >= 0 && data.priceAmount <= 10000000
+        && (!('features' in data) || (data.features is list && data.features.size() <= 8 && (data.features.size() == 0 || data.features[0] is string)))
+        && data.active is bool
+        && (!('includeWord' in data) || data.includeWord is bool)
+        && (!('includeCoverLetter' in data) || data.includeCoverLetter is bool)
+        && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomTemplate(data) {
+      return data.keys().hasAll(['name', 'category', 'tag', 'layout', 'accentColor', 'active', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'tag', 'layout', 'accentColor', 'hasPhoto', 'isAts', 'isCustom', 'active', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.category in ['Standards', 'Ultra pro', 'Recommandés', 'Demandés', 'Tendances']
+        && data.tag is string && data.tag.size() >= 1 && data.tag.size() <= 40
+        && data.layout is string && data.layout.size() >= 1 && data.layout.size() <= 40
+        && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
+        && (!('hasPhoto' in data) || data.hasPhoto is bool)
+        && (!('isAts' in data) || data.isAts is bool)
+        && (!('isCustom' in data) || data.isCustom is bool)
+        && data.active is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUserCv(data) {
+      return data.keys().hasAll(['userId', 'title', 'templateId', 'accentColor', 'status', 'cvData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'title', 'templateId', 'accentColor', 'status', 'offerId', 'cvData', 'coverLetter', 'atsScore', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && isValidId(data.templateId)
+        && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
+        && data.status in ['locked', 'unlocked']
+        && (!('offerId' in data) || (data.offerId is string && data.offerId.size() <= 64))
+        && data.cvData is map
+        && (!('coverLetter' in data) || (data.coverLetter is string && data.coverLetter.size() <= 15000))
+        && (!('atsScore' in data) || (data.atsScore is number && data.atsScore >= 0 && data.atsScore <= 100))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPrivateLink(data, tokenId) {
+      return data.keys().hasAll(['token', 'clientName', 'title', 'status', 'templateId', 'accentColor', 'cvData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['token', 'clientName', 'title', 'status', 'templateId', 'accentColor', 'offerLabel', 'priceLabel', 'cvData', 'hasPdfFile', 'hasWordFile', 'pdfFileName', 'wordFileName', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidPrivateToken(data.token)
+        && data.token == tokenId
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.status in ['locked', 'unlocked']
+        && isValidId(data.templateId)
+        && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
+        && (!('offerLabel' in data) || (data.offerLabel is string && data.offerLabel.size() <= 80))
+        && (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 40))
+        && data.cvData is map
+        && (!('hasPdfFile' in data) || data.hasPdfFile is bool)
+        && (!('hasWordFile' in data) || data.hasWordFile is bool)
+        && (!('pdfFileName' in data) || (data.pdfFileName is string && data.pdfFileName.size() <= 140))
+        && (!('wordFileName' in data) || (data.wordFileName is string && data.wordFileName.size() <= 140))
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUnlockedFile(data, fileType) {
+      return data.keys().hasAll(['fileType', 'fileName', 'mimeType', 'updatedAt'])
+        && data.keys().hasOnly(['fileType', 'fileName', 'mimeType', 'storageUrl', 'base64Data', 'updatedAt'])
+        && data.fileType in ['pdf', 'word']
+        && data.fileType == fileType
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 100
+        && (!('storageUrl' in data) || (data.storageUrl is string && data.storageUrl.size() <= 1000))
+        && (!('base64Data' in data) || (data.base64Data is string && data.base64Data.size() <= 750000))
+        && data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isValidId(settingId) && isAdmin() && (
+        (settingId == 'home' && isValidHomeSettings(incoming())) ||
+        (settingId == 'commerce' && isValidCommerceSettings(incoming()))
+      );
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    match /offers/{offerId} {
+      allow get: if isValidId(offerId);
+      allow list: if true;
+      allow create, update: if isValidId(offerId) && isAdmin() && isValidOffer(incoming());
+      allow delete: if isValidId(offerId) && isAdmin();
+    }
+
+    match /templates/{templateId} {
+      allow get: if isValidId(templateId);
+      allow list: if true;
+      allow create, update: if isValidId(templateId) && isAdmin() && isValidCustomTemplate(incoming());
+      allow delete: if isValidId(templateId) && isAdmin();
+    }
+
+    // Deprecated legacy admin registration collections: permanently denied
+    match /adminConfig/{configId} {
+      allow read, write: if false;
+    }
+
+    match /admins/{adminUid} {
+      allow read, write: if false;
+    }
+
+    match /userCvs/{cvId} {
+      allow get: if isValidId(cvId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(cvId)
+        && isSignedIn()
+        && isValidUserCv(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().status == 'locked';
+      allow update: if isValidId(cvId)
+        && isSignedIn()
+        && isValidUserCv(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'atsScore', 'offerId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(cvId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /privateLinks/{token} {
+      allow get: if isValidPrivateToken(token);
+      allow list: if isAdmin();
+      allow create: if isValidPrivateToken(token)
+        && isAdmin()
+        && isValidPrivateLink(incoming(), token)
+        && incoming().createdAt == request.time;
+      allow update: if isValidPrivateToken(token)
+        && isValidPrivateLink(incoming(), token)
+        && incoming().token == existing().token
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().status == 'unlocked' &&
+            incoming().status == 'unlocked' &&
+            incoming().clientName == existing().clientName &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['templateId', 'accentColor', 'cvData', 'ownerUid', 'updatedAt']) &&
+            (!('ownerUid' in incoming()) || (
+              isSignedIn() &&
+              incoming().ownerUid == request.auth.uid &&
+              (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid == request.auth.uid)
+            ))
+          )
+        );
+      allow delete: if isValidPrivateToken(token) && isAdmin();
+
+      match /unlockedFiles/{fileType} {
+        allow get: if isValidPrivateToken(token)
+          && (fileType == 'pdf' || fileType == 'word')
+          && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/privateLinks/$(token)).data.status == 'unlocked'
+          );
+        allow list: if false;
+        allow create, update: if isValidPrivateToken(token)
+          && (fileType == 'pdf' || fileType == 'word')
+          && isAdmin()
+          && isValidUnlockedFile(incoming(), fileType);
+        allow delete: if isValidPrivateToken(token) && isAdmin();
+      }
+    }
+  }
+}
