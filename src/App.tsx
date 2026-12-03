@@ -155,6 +155,7 @@ export default function App() {
   const [workspaceStepIndex, setWorkspaceStepIndex] = useState<number>(
     restoredSession?.stepIndex || 0
   );
+  const [workspaceSessionKey, setWorkspaceSessionKey] = useState<number>(0);
 
   // Modals & Menu
   const [menuOpen, setMenuOpen] = useState(false);
@@ -377,16 +378,23 @@ export default function App() {
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
     setWorkspaceStepIndex(0);
+    setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
 
   const handleImportedCv = (importedData: CvData) => {
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     setWorkspaceCvData(importedData);
     setWorkspaceSavedId(null);
     setWorkspaceUnlocked(false);
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
-    setWorkspaceStepIndex(0);
+    setWorkspaceStepIndex(10);
+    setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
 
@@ -398,6 +406,7 @@ export default function App() {
     setWorkspaceCoverLetter(cvDoc.coverLetter || '');
     setWorkspaceAccentColor(cvDoc.accentColor);
     setWorkspaceStepIndex(0);
+    setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
 
@@ -607,6 +616,7 @@ export default function App() {
         {/* MAIN CONTENT: HOME OR CV WORKSPACE */}
         {workspaceOpen ? (
           <CvWorkspace
+            key={workspaceSessionKey}
             initialCv={workspaceCvData}
             initialTemplate={activeTemplate}
             templates={allTemplates}

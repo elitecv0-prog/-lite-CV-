@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { getApp, getApps, initializeApp, type App as FirebaseAdminApp } from 'firebase-admin/app';
 import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import mammoth from 'mammoth';
+import JSZip from 'jszip';
 import { Packer } from 'docx';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { APP_VERSION } from './src/lib/appVersion.ts';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder.ts';
 import type { CvData } from './src/types/cv.ts';
@@ -66,22 +67,22 @@ function toPublicHttpsUrl(rawUrl: string): string {
 const cvDataSchema = {
   type: Type.OBJECT,
   properties: {
-    fullName: { type: Type.STRING },
-    headline: { type: Type.STRING },
-    email: { type: Type.STRING },
-    phone: { type: Type.STRING },
-    location: { type: Type.STRING },
-    website: { type: Type.STRING },
-    summary: { type: Type.STRING },
+    fullName: { type: Type.STRING, nullable: true },
+    headline: { type: Type.STRING, nullable: true },
+    email: { type: Type.STRING, nullable: true },
+    phone: { type: Type.STRING, nullable: true },
+    location: { type: Type.STRING, nullable: true },
+    website: { type: Type.STRING, nullable: true },
+    summary: { type: Type.STRING, nullable: true },
     experiences: {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
         properties: {
-          role: { type: Type.STRING },
-          company: { type: Type.STRING },
-          period: { type: Type.STRING },
-          location: { type: Type.STRING },
+          role: { type: Type.STRING, nullable: true },
+          company: { type: Type.STRING, nullable: true },
+          period: { type: Type.STRING, nullable: true },
+          location: { type: Type.STRING, nullable: true },
           highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
       },
@@ -91,14 +92,24 @@ const cvDataSchema = {
       items: {
         type: Type.OBJECT,
         properties: {
-          degree: { type: Type.STRING },
-          school: { type: Type.STRING },
-          period: { type: Type.STRING },
-          details: { type: Type.STRING },
+          degree: { type: Type.STRING, nullable: true },
+          school: { type: Type.STRING, nullable: true },
+          period: { type: Type.STRING, nullable: true },
+          details: { type: Type.STRING, nullable: true },
         },
       },
     },
     skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+    skillLevels: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          level: { type: Type.NUMBER },
+        },
+      },
+    },
     qualities: { type: Type.ARRAY, items: { type: Type.STRING } },
     languages: { type: Type.ARRAY, items: { type: Type.STRING } },
     certifications: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -107,15 +118,25 @@ const cvDataSchema = {
       items: {
         type: Type.OBJECT,
         properties: {
-          title: { type: Type.STRING },
-          role: { type: Type.STRING },
-          period: { type: Type.STRING },
-          description: { type: Type.STRING },
+          title: { type: Type.STRING, nullable: true },
+          role: { type: Type.STRING, nullable: true },
+          period: { type: Type.STRING, nullable: true },
+          description: { type: Type.STRING, nullable: true },
         },
       },
     },
     interests: { type: Type.ARRAY, items: { type: Type.STRING } },
   },
+};
+
+const cvImportExtractionSchema = {
+  type: Type.OBJECT,
+  properties: {
+    readable: { type: Type.BOOLEAN },
+    unreadableReason: { type: Type.STRING, nullable: true },
+    cvData: cvDataSchema,
+  },
+  required: ['readable', 'cvData'],
 };
 
 const pdfLayoutExtractionSchema = {
@@ -166,9 +187,213 @@ async function verifyAdminRequest(req: Request): Promise<boolean> {
   }
 }
 
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function extractXmlParagraphs(xml: string): string {
+  const paragraphs = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+  const lines: string[] = [];
+  for (const p of paragraphs) {
+    const runs = Array.from(p.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+      decodeXmlEntities(m[1] || '')
+    );
+    const line = runs.join('').trim();
+    if (line) lines.push(line);
+  }
+  return lines.join('\n').trim();
+}
+
+async function extractDocxFullText(buffer: Buffer): Promise<string> {
+  let mammothText = '';
+  try {
+    const result = await mammoth.extractRawText({ buffer });
+    mammothText = (result.value || '').trim();
+  } catch {
+    mammothText = '';
+  }
+
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const extraParts: string[] = [];
+    const seen = new Set(
+      mammothText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+    );
+
+    const xmlFiles = Object.keys(zip.files)
+      .filter((name) => /^word\/(document|header\d*|footer\d*)\.xml$/i.test(name))
+      .sort();
+
+    for (const fileName of xmlFiles) {
+      const xml = await zip.files[fileName].async('string');
+      if (fileName.toLowerCase() === 'word/document.xml' && mammothText.length >= 40) {
+        // Also extract Word TextBoxes (w:txbxContent) which mammoth ignores
+        const textBoxes = xml.match(/<w:txbxContent\b[\s\S]*?<\/w:txbxContent>/g) || [];
+        for (const box of textBoxes) {
+          const boxText = extractXmlParagraphs(box);
+          for (const line of boxText.split('\n')) {
+            const clean = line.trim();
+            if (clean && !seen.has(clean)) {
+              seen.add(clean);
+              extraParts.push(clean);
+            }
+          }
+        }
+      } else {
+        const xmlText = extractXmlParagraphs(xml);
+        for (const line of xmlText.split('\n')) {
+          const clean = line.trim();
+          if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            extraParts.push(clean);
+          }
+        }
+      }
+    }
+
+    const combined = [mammothText, ...extraParts].filter(Boolean).join('\n').trim();
+    return combined;
+  } catch {
+    return mammothText;
+  }
+}
+
+const PLACEHOLDER_TEXTS = new Set([
+  'null',
+  'undefined',
+  'n/a',
+  'na',
+  'none',
+  'non précisé',
+  'non precise',
+  'non renseigné',
+  'non renseigne',
+  'non spécifié',
+  'non specifie',
+  'inconnu',
+  'à compléter',
+  'a completer',
+  'non trouvé',
+  'non trouve',
+  '-',
+  '--',
+]);
+
+function cleanNullableString(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (PLACEHOLDER_TEXTS.has(trimmed.toLowerCase())) return '';
+  return trimmed;
+}
+
+function cleanStringArray(arr: unknown): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr.map((item) => cleanNullableString(item)).filter(Boolean);
+}
+
+function sanitizeExtractedCvPayload(raw: Partial<CvData> | undefined): CvData {
+  const src = raw || {};
+  const skills = cleanStringArray(src.skills);
+  const rawSkillLevels = Array.isArray(src.skillLevels)
+    ? src.skillLevels
+        .map((s) => ({
+          name: cleanNullableString(s?.name),
+          level: typeof s?.level === 'number' && Number.isFinite(s.level) ? Math.round(s.level) : 0,
+        }))
+        .filter((s) => s.name && s.level > 0 && s.level <= 100)
+    : [];
+
+  return {
+    fullName: cleanNullableString(src.fullName),
+    headline: cleanNullableString(src.headline),
+    email: cleanNullableString(src.email),
+    phone: cleanNullableString(src.phone),
+    location: cleanNullableString(src.location),
+    website: cleanNullableString(src.website),
+    summary: cleanNullableString(src.summary),
+    experiences: Array.isArray(src.experiences)
+      ? src.experiences
+          .map((e) => ({
+            role: cleanNullableString(e?.role),
+            company: cleanNullableString(e?.company),
+            period: cleanNullableString(e?.period),
+            location: cleanNullableString(e?.location),
+            highlights: cleanStringArray(e?.highlights),
+          }))
+          .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
+      : [],
+    education: Array.isArray(src.education)
+      ? src.education
+          .map((ed) => ({
+            degree: cleanNullableString(ed?.degree),
+            school: cleanNullableString(ed?.school),
+            period: cleanNullableString(ed?.period),
+            details: cleanNullableString(ed?.details),
+          }))
+          .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
+      : [],
+    skills,
+    ...(rawSkillLevels.length > 0 ? { skillLevels: rawSkillLevels } : {}),
+    qualities: cleanStringArray(src.qualities),
+    languages: cleanStringArray(src.languages),
+    certifications: cleanStringArray(src.certifications),
+    projects: Array.isArray(src.projects)
+      ? src.projects
+          .map((p) => ({
+            title: cleanNullableString(p?.title),
+            role: cleanNullableString(p?.role),
+            period: cleanNullableString(p?.period),
+            description: cleanNullableString(p?.description),
+          }))
+          .filter((p) => p.title || p.role || p.period || p.description)
+      : [],
+    interests: cleanStringArray(src.interests),
+  };
+}
+
+function hasAnyExtractedCvContent(cv: CvData): boolean {
+  return Boolean(
+    cv.fullName ||
+      cv.headline ||
+      cv.email ||
+      cv.phone ||
+      cv.location ||
+      cv.website ||
+      cv.summary ||
+      cv.experiences.length > 0 ||
+      cv.education.length > 0 ||
+      cv.skills.length > 0 ||
+      cv.languages.length > 0 ||
+      cv.certifications.length > 0 ||
+      (cv.qualities && cv.qualities.length > 0) ||
+      (cv.projects && cv.projects.length > 0) ||
+      (cv.interests && cv.interests.length > 0)
+  );
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
+  app.use(express.json({ limit: '35mb' }));
+  app.use((err: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({
+        error: 'Fichier trop volumineux (maximum 25 Mo). Compressez le PDF ou collez le texte du CV.',
+      });
+      return;
+    }
+    next(err);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -244,63 +469,139 @@ async function startServer() {
         rawText?: string;
       };
 
-      const ai = getAiClient();
-      const systemInstruction =
-        "Tu es un expert RH francophone. Extrais fidèlement toutes les informations d'un CV (nom, titre, contact, résumé, expériences avec réalisations, formations, compétences, langues, certifications). Ne rien inventer. Réponds en JSON strict selon le schéma.";
-
       let extractedText = typeof rawText === 'string' ? rawText.trim() : '';
 
       const lowerName = (fileName || '').toLowerCase();
-      if (
-        !extractedText &&
-        base64Data &&
-        (lowerName.endsWith('.docx') ||
-          mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-      ) {
+      const isLegacyDoc =
+        (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) ||
+        mimeType === 'application/msword';
+
+      if (!extractedText && isLegacyDoc) {
+        res.status(400).json({
+          error:
+            'L’ancien format Word (.doc) n’est pas lisible directement. Enregistrez votre document au format Word (.docx) ou PDF, ou collez son texte ci-dessous.',
+        });
+        return;
+      }
+
+      const isDocx =
+        lowerName.endsWith('.docx') ||
+        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+      if (!extractedText && base64Data && isDocx) {
         const buffer = Buffer.from(base64Data, 'base64');
-        const result = await mammoth.extractRawText({ buffer });
-        extractedText = (result.value || '').trim();
+        extractedText = await extractDocxFullText(buffer);
+        const meaningfulChars = extractedText.replace(/\s+/g, '').length;
+        if (meaningfulChars < 20) {
+          res.status(422).json({
+            error:
+              'Le texte de ce fichier Word est illisible ou vide (par exemple une image scannée collée dans Word ou un fichier protégé). Exportez-le en PDF ou image nette, ou collez le texte directement.',
+          });
+          return;
+        }
       } else if (
         !extractedText &&
         base64Data &&
         (lowerName.endsWith('.txt') || mimeType === 'text/plain')
       ) {
         extractedText = Buffer.from(base64Data, 'base64').toString('utf8').trim();
-      }
-
-      let response;
-      if (extractedText) {
-        response = await ai.models.generateContent({
-          model: MODEL_NAME,
-          contents: `Voici le contenu texte extrait du CV (${fileName || 'document'}):\n\n${extractedText.slice(0, 30000)}`,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: cvDataSchema,
-          },
-        });
-      } else if (base64Data && mimeType) {
-        const supportedBinary =
-          mimeType === 'application/pdf' ||
-          mimeType.startsWith('image/');
-        if (!supportedBinary) {
-          res.status(400).json({
-            error: 'Format de fichier non supporté. Utilisez PDF, Word (.docx), ou image (JPG/PNG).',
+        if (extractedText.replace(/\s+/g, '').length < 20) {
+          res.status(422).json({
+            error: 'Ce fichier texte est vide ou trop court pour contenir un CV lisible.',
           });
           return;
         }
+      }
+
+      const systemInstruction = [
+        'Tu es un extracteur strict de CV (transcription littérale uniquement, zéro créativité).',
+        'RÈGLE ABSOLUE : Recopie UNIQUEMENT ce qui est explicitement écrit dans le document fourni.',
+        'INTERDICTIONS STRICTES :',
+        '- N’invente JAMAIS aucune information, date, entreprise, école, diplôme, ville, poste, réalisation, chiffre, compétence, qualité, certification ou langue.',
+        '- Ne reformule pas pour ajouter des faits ou des résultats qui ne figurent pas dans le document.',
+        '- N’estime jamais rien : si une date, une entreprise, un lieu, un intitulé ou un niveau manque dans le document, laisse le champ null.',
+        '- Ne génère JAMAIS un résumé (« summary ») à partir des expériences si aucune rubrique profil/résumé n’est écrite dans le CV : laisse summary = null.',
+        '- N’utilise JAMAIS de valeurs bouche-trou (« Non précisé », « N/A », « Candidat », « À compléter », « Inconnu ») : retourne null.',
+        '- Langues : recopie uniquement ce qui est écrit dans le document. Si aucun niveau n’est écrit (ex : « Français, Anglais »), retourne [« Français », « Anglais »] SANS ajouter de niveau (ni A1..C2, ni Courant). N’inclus un niveau que s’il figure explicitement dans le document.',
+        '- Compétences : mets la liste exacte des compétences écrites dans « skills ». Laisse « skillLevels » vide ([]), SAUF si le document affiche explicitement un pourcentage ou une note chiffrée (ex : « Excel 85% »).',
+        '- CV longs (plusieurs pages) : lis intégralement toutes les pages et extrais toutes les expériences, formations, compétences, langues, certifications et projets sans résumer ni omettre.',
+        '- Texte illisible ou vide : si le document est flou, vide, corrompu, protégé ou ne contient pas de texte lisible d’un CV, mets readable = false, explique clairement la raison en français dans unreadableReason, et laisse cvData vide (null / []).',
+        'Réponds uniquement en JSON strict selon le schéma.',
+      ].join('\n');
+
+      let response;
+      if (extractedText) {
+        if (extractedText.replace(/\s+/g, '').length < 20) {
+          res.status(422).json({
+            error: 'Le texte fourni est insuffisant ou illisible pour extraire un CV.',
+          });
+          return;
+        }
+        const ai = getAiClient();
+        response = await ai.models.generateContent({
+          model: MODEL_NAME,
+          contents: `Voici le contenu texte intégral extrait du CV (${fileName || 'document'}):\n\n${extractedText.slice(0, 120000)}`,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: cvImportExtractionSchema,
+            seed: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+      } else if (base64Data && (mimeType || lowerName.endsWith('.pdf'))) {
+        const resolvedMime =
+          mimeType ||
+          (lowerName.endsWith('.pdf')
+            ? 'application/pdf'
+            : lowerName.endsWith('.png')
+            ? 'image/png'
+            : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+            ? 'image/jpeg'
+            : lowerName.endsWith('.webp')
+            ? 'image/webp'
+            : '');
+        const supportedBinary =
+          resolvedMime === 'application/pdf' || resolvedMime.startsWith('image/');
+        if (!supportedBinary) {
+          res.status(400).json({
+            error: 'Format de fichier non supporté. Utilisez PDF, Word (.docx), texte (.txt) ou image (JPG/PNG).',
+          });
+          return;
+        }
+        const binaryBuffer = Buffer.from(base64Data, 'base64');
+        if (binaryBuffer.length < 32) {
+          res.status(422).json({
+            error: 'Le fichier importé est vide ou endommagé.',
+          });
+          return;
+        }
+        if (
+          resolvedMime === 'application/pdf' &&
+          !binaryBuffer.subarray(0, 64).toString('latin1').includes('%PDF')
+        ) {
+          res.status(422).json({
+            error: 'Ce fichier PDF semble corrompu ou invalide. Vérifiez votre fichier ou collez le texte du CV.',
+          });
+          return;
+        }
+        const ai = getAiClient();
         response = await ai.models.generateContent({
           model: MODEL_NAME,
           contents: {
             parts: [
-              { inlineData: { mimeType, data: base64Data } },
-              { text: `Analyse ce CV (${fileName || 'fichier'}) et extrais toutes les données structurées.` },
+              { inlineData: { mimeType: resolvedMime, data: base64Data } },
+              {
+                text: `Lis intégralement toutes les pages de ce CV (${fileName || 'fichier'}) et extrais uniquement ce qui y est écrit, sans rien inventer. Si le texte est illisible, flou, vide ou inexploitable, indique readable=false.`,
+              },
             ],
           },
           config: {
             systemInstruction,
             responseMimeType: 'application/json',
-            responseSchema: cvDataSchema,
+            responseSchema: cvImportExtractionSchema,
+            seed: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
       } else {
@@ -308,8 +609,24 @@ async function startServer() {
         return;
       }
 
-      const parsed = JSON.parse((response.text || '{}').trim());
-      res.json({ cvData: parsed });
+      const rawParsed = JSON.parse((response.text || '{}').trim()) as {
+        readable?: boolean;
+        unreadableReason?: string | null;
+        cvData?: Partial<CvData>;
+      };
+
+      const cleanedCv = sanitizeExtractedCvPayload(rawParsed.cvData);
+      if (rawParsed.readable === false || !hasAnyExtractedCvContent(cleanedCv)) {
+        const reason = cleanNullableString(rawParsed.unreadableReason);
+        res.status(422).json({
+          error:
+            reason ||
+            'Impossible de lire le texte de ce document (fichier scanné flou, image illisible, document protégé ou vide). Utilisez un PDF lisible, un fichier Word (.docx) ou collez votre texte directement.',
+        });
+        return;
+      }
+
+      res.json({ cvData: cleanedCv });
     } catch (error) {
       console.error('Erreur parse-cv:', error);
       res.status(500).json({
@@ -422,9 +739,11 @@ async function startServer() {
           },
           config: {
             systemInstruction:
-              'Tu es un expert en conversion fidèle PDF vers Word. Ne résume rien, ne supprime aucune information, conserve exactement chaque intitulé, date, chiffre et réalisation.',
+              'Tu es un expert en conversion fidèle PDF vers Word. Recopie exactement ce qui est écrit dans le document sans rien résumer ni inventer. Si une information est absente, retourne null.',
             responseMimeType: 'application/json',
             responseSchema: pdfLayoutExtractionSchema,
+            seed: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
 
@@ -433,24 +752,7 @@ async function startServer() {
           layoutMeta?: DocxLayoutMeta;
         };
 
-        const rawCv = parsedPayload.cvData || {};
-        const normalizedCv: CvData = {
-          fullName: rawCv.fullName || safeBase,
-          headline: rawCv.headline || '',
-          email: rawCv.email || '',
-          phone: rawCv.phone || '',
-          location: rawCv.location || '',
-          website: rawCv.website || '',
-          summary: rawCv.summary || '',
-          experiences: Array.isArray(rawCv.experiences) ? rawCv.experiences : [],
-          education: Array.isArray(rawCv.education) ? rawCv.education : [],
-          skills: Array.isArray(rawCv.skills) ? rawCv.skills : [],
-          qualities: Array.isArray(rawCv.qualities) ? rawCv.qualities : [],
-          languages: Array.isArray(rawCv.languages) ? rawCv.languages : [],
-          certifications: Array.isArray(rawCv.certifications) ? rawCv.certifications : [],
-          projects: Array.isArray(rawCv.projects) ? rawCv.projects : [],
-          interests: Array.isArray(rawCv.interests) ? rawCv.interests : [],
-        };
+        const normalizedCv = sanitizeExtractedCvPayload(parsedPayload.cvData);
 
         const docxDoc = buildLayoutPreservingDocxDocument(
           normalizedCv,
@@ -474,8 +776,7 @@ async function startServer() {
       if (sourceFormat === 'docx') {
         try {
           const buffer = Buffer.from(base64Data, 'base64');
-          const extracted = await mammoth.extractRawText({ buffer });
-          extractedText = (extracted.value || '').trim();
+          extractedText = await extractDocxFullText(buffer);
         } catch {
           extractedText = '';
         }
@@ -485,15 +786,19 @@ async function startServer() {
       if (extractedText) {
         const aiRes = await ai.models.generateContent({
           model: MODEL_NAME,
-          contents: `Voici le contenu texte extrait du CV Word (${fileName || 'cv.docx'}):\n\n${extractedText.slice(0, 30000)}`,
+          contents: `Voici le contenu texte intégral extrait du CV Word (${fileName || 'cv.docx'}):\n\n${extractedText.slice(0, 120000)}`,
           config: {
             systemInstruction:
-              "Tu es un expert RH francophone. Extrais fidèlement toutes les informations d'un CV sans rien inventer.",
+              "Tu es un extracteur strict de CV. Recopie uniquement ce qui est écrit dans le document sans rien inventer ni ajouter. Si une information est absente, retourne null.",
             responseMimeType: 'application/json',
             responseSchema: cvDataSchema,
+            seed: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           },
         });
-        cvData = JSON.parse((aiRes.text || '{}').trim()) as Partial<CvData>;
+        cvData = sanitizeExtractedCvPayload(
+          JSON.parse((aiRes.text || '{}').trim()) as Partial<CvData>
+        );
       }
 
       res.json({

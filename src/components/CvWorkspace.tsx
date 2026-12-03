@@ -183,6 +183,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   }, [initialCoverLetter]);
 
   useEffect(() => {
+    setStepIndex(Math.max(0, Math.min(STEP_TITLES.length - 1, initialStepIndex)));
+  }, [initialStepIndex]);
+
+  useEffect(() => {
     if (!selectedOfferId && activeOffers[0]) {
       setSelectedOfferId(activeOffers[0].id);
     }
@@ -667,7 +671,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         type="text"
                         value={cv.fullName}
                         onChange={(e) => setCv({ ...cv, fullName: e.target.value })}
-                        placeholder="Ex : Aïcha Mensah"
+                        placeholder="Ex : Prénom Nom"
                         className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>

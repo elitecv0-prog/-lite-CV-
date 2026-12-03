@@ -30,7 +30,6 @@ interface CvRendererProps {
   cvRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-const DEFAULT_SKILL_LEVELS = [92, 88, 85, 82, 80, 76, 74, 72];
 const A4_WIDTH = 794;
 const A4_HEIGHT = 1123;
 const PAGE_GAP_PX = 16;
@@ -190,36 +189,104 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   const validExperiences = useMemo(
     () =>
       (cv.experiences || []).filter(
-        (e) => e.role || e.company || e.period || e.highlights?.some(Boolean)
+        (e) =>
+          Boolean(e.role?.trim()) ||
+          Boolean(e.company?.trim()) ||
+          Boolean(e.period?.trim()) ||
+          Boolean(e.location?.trim()) ||
+          Boolean(e.highlights?.some((h) => Boolean(h?.trim())))
       ),
     [cv.experiences]
   );
   const validEducation = useMemo(
     () =>
-      (cv.education || []).filter((ed) => ed.degree || ed.school || ed.period || ed.details),
+      (cv.education || []).filter(
+        (ed) =>
+          Boolean(ed.degree?.trim()) ||
+          Boolean(ed.school?.trim()) ||
+          Boolean(ed.period?.trim()) ||
+          Boolean(ed.details?.trim())
+      ),
     [cv.education]
   );
   const validProjects = useMemo(
-    () => (cv.projects || []).filter((p) => p.title || p.description || p.role),
+    () =>
+      (cv.projects || []).filter(
+        (p) =>
+          Boolean(p.title?.trim()) ||
+          Boolean(p.description?.trim()) ||
+          Boolean(p.role?.trim()) ||
+          Boolean(p.period?.trim())
+      ),
     [cv.projects]
   );
-  const validInterests = useMemo(() => (cv.interests || []).filter(Boolean), [cv.interests]);
-  const validQualities = useMemo(() => (cv.qualities || []).filter(Boolean), [cv.qualities]);
+  const validInterests = useMemo(
+    () => (cv.interests || []).map((s) => s.trim()).filter(Boolean),
+    [cv.interests]
+  );
+  const validQualities = useMemo(
+    () => (cv.qualities || []).map((s) => s.trim()).filter(Boolean),
+    [cv.qualities]
+  );
   const validCertifications = useMemo(
-    () => (cv.certifications || []).filter(Boolean),
+    () => (cv.certifications || []).map((s) => s.trim()).filter(Boolean),
     [cv.certifications]
   );
-  const validLanguages = useMemo(() => (cv.languages || []).filter(Boolean), [cv.languages]);
+  const validLanguages = useMemo(
+    () => (cv.languages || []).map((s) => s.trim()).filter(Boolean),
+    [cv.languages]
+  );
+  const validSkills = useMemo(
+    () => (cv.skills || []).map((s) => s.trim()).filter(Boolean),
+    [cv.skills]
+  );
 
-  const resolvedSkillLevels = useMemo(() => {
-    if (cv.skillLevels && cv.skillLevels.length > 0) {
-      return cv.skillLevels.slice(0, 7);
+  const explicitSkillEntries = useMemo(() => {
+    const levelMap = new Map<string, number>();
+    if (Array.isArray(cv.skillLevels)) {
+      for (const item of cv.skillLevels) {
+        const key = (item?.name || '').trim().toLowerCase();
+        const lvl = typeof item?.level === 'number' ? item.level : 0;
+        if (key && lvl > 0 && lvl <= 100) {
+          levelMap.set(key, Math.round(lvl));
+        }
+      }
     }
-    return (cv.skills || []).slice(0, 7).map((name, idx) => ({
-      name,
-      level: DEFAULT_SKILL_LEVELS[idx % DEFAULT_SKILL_LEVELS.length],
-    }));
-  }, [cv.skillLevels, cv.skills]);
+    if (validSkills.length === 0 && levelMap.size > 0) {
+      return (cv.skillLevels || [])
+        .filter((s) => s.name?.trim() && s.level > 0)
+        .slice(0, 7)
+        .map((s) => ({ name: s.name.trim(), level: Math.round(s.level) as number | null }));
+    }
+    return validSkills.map((name) => {
+      const matchedLevel = levelMap.get(name.toLowerCase());
+      return {
+        name,
+        level: typeof matchedLevel === 'number' ? matchedLevel : null,
+      };
+    });
+  }, [cv.skillLevels, validSkills]);
+
+  const hasAnyExplicitSkillLevel = useMemo(
+    () => explicitSkillEntries.some((s) => s.level !== null),
+    [explicitSkillEntries]
+  );
+
+  const hasSummary = Boolean(cv.summary?.trim());
+
+  const isCompletelyEmptyCv =
+    !cv.fullName?.trim() &&
+    !cv.headline?.trim() &&
+    contactItems.length === 0 &&
+    !hasSummary &&
+    validExperiences.length === 0 &&
+    validEducation.length === 0 &&
+    validProjects.length === 0 &&
+    explicitSkillEntries.length === 0 &&
+    validLanguages.length === 0 &&
+    validQualities.length === 0 &&
+    validCertifications.length === 0 &&
+    validInterests.length === 0;
 
   const bodyTextStyle: React.CSSProperties = {
     fontSize: `${density.bodySizePx}px`,
@@ -237,11 +304,18 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
     lineHeight: Math.max(1.32, density.lineHeight - 0.04),
   };
 
+  const hasSidebarMetaContent =
+    explicitSkillEntries.length > 0 ||
+    validLanguages.length > 0 ||
+    validQualities.length > 0 ||
+    validCertifications.length > 0 ||
+    validInterests.length > 0;
+
   const hasLowerSingleColContent =
     validEducation.length > 0 ||
     validProjects.length > 0 ||
     validCertifications.length > 0 ||
-    resolvedSkillLevels.length > 0 ||
+    explicitSkillEntries.length > 0 ||
     validLanguages.length > 0 ||
     validQualities.length > 0 ||
     validInterests.length > 0;
@@ -249,7 +323,7 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   // Build ordered atomic blocks for main column of active layout
   const mainBlocks = useMemo<MainBlock[]>(() => {
     const blocks: MainBlock[] = [];
-    if (cv.summary) {
+    if (hasSummary) {
       blocks.push({ id: 'summary', kind: 'summary' });
     }
     validExperiences.forEach((_, idx) => {
@@ -273,7 +347,7 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
 
     return blocks;
   }, [
-    cv.summary,
+    hasSummary,
     validExperiences,
     validEducation,
     validProjects,
@@ -454,7 +528,7 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   );
 
   const renderSummary = (boxed = false) => {
-    if (!cv.summary) return null;
+    if (!cv.summary?.trim()) return null;
     return (
       <section>
         <SectionHeading title="Profil professionnel" icon={User} />
@@ -479,6 +553,7 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   const renderExperienceItem = (expIdx: number, compactCards = false) => {
     const exp = validExperiences[expIdx];
     if (!exp) return null;
+    const cleanHighlights = (exp.highlights || []).map((h) => h.trim()).filter(Boolean);
     return (
       <div
         key={expIdx}
@@ -498,32 +573,38 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
             style={{ backgroundColor: accentColor }}
           />
         )}
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="font-bold text-slate-900 leading-snug" style={expTitleStyle}>
-            {exp.role || 'Poste'}
-          </p>
-          {exp.period && (
-            <span
-              className="text-[10px] font-semibold px-2 py-0.5 rounded whitespace-nowrap shrink-0"
-              style={{
-                backgroundColor: `${accentColor}12`,
-                color: accentColor,
-              }}
-            >
-              {exp.period}
-            </span>
-          )}
-        </div>
-        {(exp.company || exp.location) && (
+        {(exp.role?.trim() || exp.period?.trim()) && (
+          <div className="flex items-baseline justify-between gap-2">
+            {exp.role?.trim() ? (
+              <p className="font-bold text-slate-900 leading-snug" style={expTitleStyle}>
+                {exp.role}
+              </p>
+            ) : (
+              <span />
+            )}
+            {exp.period?.trim() && (
+              <span
+                className="text-[10px] font-semibold px-2 py-0.5 rounded whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: `${accentColor}12`,
+                  color: accentColor,
+                }}
+              >
+                {exp.period}
+              </span>
+            )}
+          </div>
+        )}
+        {(exp.company?.trim() || exp.location?.trim()) && (
           <p className="font-semibold mt-0.5" style={{ ...metaTextStyle, color: accentColor }}>
             {exp.company}
-            {exp.company && exp.location ? ' — ' : ''}
+            {exp.company?.trim() && exp.location?.trim() ? ' — ' : ''}
             <span className="text-slate-600 font-medium">{exp.location}</span>
           </p>
         )}
-        {exp.highlights?.filter(Boolean).length > 0 && (
+        {cleanHighlights.length > 0 && (
           <ul className="mt-1.5 space-y-1 text-slate-700" style={bodyTextStyle}>
-            {exp.highlights.filter(Boolean).map((h, i) => (
+            {cleanHighlights.map((h, i) => (
               <li key={i} className="flex items-start gap-1.5">
                 <span
                   className="w-1.5 h-1.5 rounded-full mt-[6px] shrink-0"
@@ -551,22 +632,28 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
             : undefined
         }
       >
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="font-bold text-slate-900 leading-snug" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
-            {edu.degree || 'Diplôme'}
-          </p>
-          {edu.period && (
-            <span className="text-[10px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
-              {edu.period}
-            </span>
-          )}
-        </div>
-        {edu.school && (
+        {(edu.degree?.trim() || edu.period?.trim()) && (
+          <div className="flex items-baseline justify-between gap-2">
+            {edu.degree?.trim() ? (
+              <p className="font-bold text-slate-900 leading-snug" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
+                {edu.degree}
+              </p>
+            ) : (
+              <span />
+            )}
+            {edu.period?.trim() && (
+              <span className="text-[10px] font-semibold text-slate-500 whitespace-nowrap shrink-0">
+                {edu.period}
+              </span>
+            )}
+          </div>
+        )}
+        {edu.school?.trim() && (
           <p className="font-semibold mt-0.5" style={{ ...metaTextStyle, color: accentColor }}>
             {edu.school}
           </p>
         )}
-        {edu.details && (
+        {edu.details?.trim() && (
           <p className="text-slate-600 mt-0.5" style={metaTextStyle}>
             {edu.details}
           </p>
@@ -587,23 +674,25 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
           borderColor: `${accentColor}24`,
         }}
       >
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="font-bold text-slate-900" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
-            {proj.title}
-            {proj.role ? (
-              <span className="font-semibold" style={{ color: accentColor }}>
-                {' '}
-                · {proj.role}
+        {(proj.title?.trim() || proj.role?.trim() || proj.period?.trim()) && (
+          <div className="flex items-baseline justify-between gap-2">
+            <p className="font-bold text-slate-900" style={{ fontSize: `${Math.max(11.2, density.bodySizePx + 0.6)}px` }}>
+              {proj.title}
+              {proj.role?.trim() ? (
+                <span className="font-semibold" style={{ color: accentColor }}>
+                  {proj.title?.trim() ? ' · ' : ''}
+                  {proj.role}
+                </span>
+              ) : null}
+            </p>
+            {proj.period?.trim() && (
+              <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap shrink-0">
+                {proj.period}
               </span>
-            ) : null}
-          </p>
-          {proj.period && (
-            <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap shrink-0">
-              {proj.period}
-            </span>
-          )}
-        </div>
-        {proj.description && (
+            )}
+          </div>
+        )}
+        {proj.description?.trim() && (
           <p className="text-slate-700 mt-0.5" style={bodyTextStyle}>
             {proj.description}
           </p>
@@ -637,37 +726,69 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   };
 
   const renderSkillsBlock = (inDarkSidebar = false, styleVariant: 'bars' | 'dots' | 'pills' = 'bars') => {
-    if (resolvedSkillLevels.length === 0) return null;
+    if (explicitSkillEntries.length === 0) return null;
+
+    // Simple list whenever no explicit skill levels exist in the CV (never invent bars/percentages)
+    if (!hasAnyExplicitSkillLevel) {
+      return (
+        <section>
+          <SectionHeading title="Compétences" icon={Sparkles} onDark={inDarkSidebar} compact />
+          <ul className="space-y-1">
+            {explicitSkillEntries.map((sk, idx) => (
+              <li
+                key={idx}
+                className={`flex items-start gap-1.5 leading-snug ${
+                  inDarkSidebar ? 'text-white/95' : 'text-slate-700 font-medium'
+                }`}
+                style={metaTextStyle}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full mt-[5px] shrink-0"
+                  style={{
+                    backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.75)' : accentColor,
+                  }}
+                />
+                <span>{sk.name}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+    }
+
     return (
       <section>
         <SectionHeading title="Compétences" icon={Sparkles} onDark={inDarkSidebar} compact />
         {styleVariant === 'dots' && !inDarkSidebar ? (
           <div className="space-y-1.5">
-            {resolvedSkillLevels.map((sk, idx) => {
-              const filledDots = Math.max(1, Math.min(5, Math.round(sk.level / 20)));
+            {explicitSkillEntries.map((sk, idx) => {
+              const filledDots =
+                sk.level !== null ? Math.max(1, Math.min(5, Math.round(sk.level / 20))) : 0;
               return (
                 <div key={idx} className="flex items-center justify-between gap-2">
                   <span className="font-medium text-slate-800 truncate" style={metaTextStyle}>
                     {sk.name}
                   </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {[1, 2, 3, 4, 5].map((dot) => (
-                      <span
-                        key={dot}
-                        className="w-2 h-2 rounded-full"
-                        style={{
-                          backgroundColor: dot <= filledDots ? accentColor : `${accentColor}22`,
-                        }}
-                      />
-                    ))}
-                  </div>
+                  {sk.level !== null && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {[1, 2, 3, 4, 5].map((dot) => (
+                        <span
+                          key={dot}
+                          className="w-2 h-2 rounded-full"
+                          style={{
+                            backgroundColor: dot <= filledDots ? accentColor : `${accentColor}22`,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         ) : styleVariant === 'pills' && !inDarkSidebar ? (
           <div className="grid grid-cols-2 gap-1.5">
-            {resolvedSkillLevels.map((sk, idx) => (
+            {explicitSkillEntries.map((sk, idx) => (
               <div
                 key={idx}
                 className="px-2 py-1.5 rounded-md border"
@@ -678,55 +799,61 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
               >
                 <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-slate-800">
                   <span className="truncate">{sk.name}</span>
-                  <span style={{ color: accentColor }}>{sk.level}%</span>
+                  {sk.level !== null && <span style={{ color: accentColor }}>{sk.level}%</span>}
                 </div>
-                <div
-                  className="mt-1 h-1 rounded-full overflow-hidden"
-                  style={{ backgroundColor: `${accentColor}20` }}
-                >
+                {sk.level !== null && (
                   <div
-                    className="h-full rounded-full"
-                    style={{ width: `${sk.level}%`, backgroundColor: accentColor }}
-                  />
-                </div>
+                    className="mt-1 h-1 rounded-full overflow-hidden"
+                    style={{ backgroundColor: `${accentColor}20` }}
+                  >
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${sk.level}%`, backgroundColor: accentColor }}
+                    />
+                  </div>
+                )}
               </div>
             ))}
           </div>
         ) : (
           <div className="space-y-1.5">
-            {resolvedSkillLevels.map((sk, idx) => (
+            {explicitSkillEntries.map((sk, idx) => (
               <div key={idx}>
                 <div className="flex items-center justify-between gap-2" style={metaTextStyle}>
                   <span className={`truncate font-medium ${inDarkSidebar ? 'text-white/95' : 'text-slate-800'}`}>
                     {sk.name}
                   </span>
-                  <span
-                    className={`text-[9.5px] font-semibold shrink-0 ${
-                      inDarkSidebar ? 'text-white/75' : 'text-slate-500'
-                    }`}
-                  >
-                    {sk.level}%
-                  </span>
+                  {sk.level !== null && (
+                    <span
+                      className={`text-[9.5px] font-semibold shrink-0 ${
+                        inDarkSidebar ? 'text-white/75' : 'text-slate-500'
+                      }`}
+                    >
+                      {sk.level}%
+                    </span>
+                  )}
                 </div>
-                <div
-                  className="mt-1 h-1.5 w-full rounded-full overflow-hidden"
-                  style={{
-                    backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.2)' : `${accentColor}1E`,
-                  }}
-                >
+                {sk.level !== null && (
                   <div
-                    className="h-full rounded-full"
+                    className="mt-1 h-1.5 w-full rounded-full overflow-hidden"
                     style={{
-                      width: `${sk.level}%`,
-                      backgroundColor:
-                        inDarkSidebar && layout === 'creative-ribbon'
-                          ? accentColor
-                          : inDarkSidebar
-                          ? '#ffffff'
-                          : accentColor,
+                      backgroundColor: inDarkSidebar ? 'rgba(255,255,255,0.2)' : `${accentColor}1E`,
                     }}
-                  />
-                </div>
+                  >
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${sk.level}%`,
+                        backgroundColor:
+                          inDarkSidebar && layout === 'creative-ribbon'
+                            ? accentColor
+                            : inDarkSidebar
+                            ? '#ffffff'
+                            : accentColor,
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -1027,17 +1154,24 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
     );
   };
 
+  const displayFullName = cv.fullName?.trim() || (isCompletelyEmptyCv ? 'Votre Nom Complet' : '');
+  const displayHeadline = cv.headline?.trim() || (isCompletelyEmptyCv ? 'Titre du poste visé' : '');
+
   // Shared Headers for Page 1 & Measurement
   const twoColRightHeader = (
     <header className="pb-3.5 border-b-2" style={{ borderColor: accentColor }}>
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <h1 className={`text-[25px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
-            {cv.fullName || 'Votre Nom Complet'}
-          </h1>
-          <p className="text-[13px] font-bold mt-1" style={{ color: accentColor }}>
-            {cv.headline || 'Titre du poste visé'}
-          </p>
+          {displayFullName && (
+            <h1 className={`text-[25px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
+              {displayFullName}
+            </h1>
+          )}
+          {displayHeadline && (
+            <p className="text-[13px] font-bold mt-1" style={{ color: accentColor }}>
+              {displayHeadline}
+            </p>
+          )}
         </div>
         {showAvatar && (
           <AvatarBlock
@@ -1076,17 +1210,21 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
       }}
     >
       <div className="min-w-0 flex-1">
-        <h1 className={`text-[27px] font-extrabold tracking-tight leading-tight ${headingFontClass}`}>
-          {cv.fullName || 'Votre Nom Complet'}
-        </h1>
-        <p
-          className="text-[13.5px] font-semibold mt-1"
-          style={{
-            color: layout === 'split-header' ? '#E2E8F0' : 'rgba(255,255,255,0.92)',
-          }}
-        >
-          {cv.headline || 'Titre du poste visé'}
-        </p>
+        {displayFullName && (
+          <h1 className={`text-[27px] font-extrabold tracking-tight leading-tight ${headingFontClass}`}>
+            {displayFullName}
+          </h1>
+        )}
+        {displayHeadline && (
+          <p
+            className="text-[13.5px] font-semibold mt-1"
+            style={{
+              color: layout === 'split-header' ? '#E2E8F0' : 'rgba(255,255,255,0.92)',
+            }}
+          >
+            {displayHeadline}
+          </p>
+        )}
         {contactItems.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[10.5px] text-white/90">
             {contactItems.map(({ icon: Icon, label }, i) => (
@@ -1126,12 +1264,16 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
       }}
     >
       <div className={isSwiss ? 'col-span-8' : 'min-w-0 flex-1'}>
-        <h1 className={`text-[26px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
-          {cv.fullName || 'Votre Nom Complet'}
-        </h1>
-        <p className="text-[13px] font-bold mt-0.5" style={{ color: accentColor }}>
-          {cv.headline || 'Titre du poste visé'}
-        </p>
+        {displayFullName && (
+          <h1 className={`text-[26px] font-extrabold text-slate-900 leading-tight ${headingFontClass}`}>
+            {displayFullName}
+          </h1>
+        )}
+        {displayHeadline && (
+          <p className="text-[13px] font-bold mt-0.5" style={{ color: accentColor }}>
+            {displayHeadline}
+          </p>
+        )}
         {!isSwiss && contactItems.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-slate-700">
             {contactItems.map(({ icon: Icon, label }, i) => (
@@ -1220,12 +1362,16 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
                       )}
 
                       <div className={showAvatar ? 'text-center' : 'text-left pt-1'}>
-                        <h1 className={`text-[21px] font-extrabold leading-tight tracking-tight ${headingFontClass}`}>
-                          {cv.fullName || 'Votre Nom Complet'}
-                        </h1>
-                        <p className="mt-1.5 text-[11.5px] font-semibold text-white/90 leading-snug">
-                          {cv.headline || 'Titre du poste visé'}
-                        </p>
+                        {displayFullName && (
+                          <h1 className={`text-[21px] font-extrabold leading-tight tracking-tight ${headingFontClass}`}>
+                            {displayFullName}
+                          </h1>
+                        )}
+                        {displayHeadline && (
+                          <p className="mt-1.5 text-[11.5px] font-semibold text-white/90 leading-snug">
+                            {displayHeadline}
+                          </p>
+                        )}
                       </div>
 
                       {contactItems.length > 0 && (
@@ -1296,28 +1442,30 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
                 paddingBottom: density.pagePadY,
               }}
             >
-              <div className="col-span-8 flex flex-col justify-start h-full">
+              <div className={validEducation.length > 0 || hasSidebarMetaContent ? 'col-span-8 flex flex-col justify-start h-full' : 'col-span-12 flex flex-col justify-start h-full'}>
                 {renderPageBlocks(pageBlockIds, {
                   boxedSummary: true,
                   compactExpCards: false,
                 })}
               </div>
 
-              <div
-                className="col-span-4 rounded-xl p-4 flex flex-col justify-start h-full border"
-                style={{
-                  backgroundColor: `${accentColor}08`,
-                  borderColor: `${accentColor}24`,
-                  gap: `${density.sectionGap}px`,
-                }}
-              >
-                {isFirstPage && (
-                  <>
-                    {renderEducationAll()}
-                    {renderSidebarMetaSections(false, 'bars')}
-                  </>
-                )}
-              </div>
+              {(validEducation.length > 0 || hasSidebarMetaContent) && (
+                <div
+                  className="col-span-4 rounded-xl p-4 flex flex-col justify-start h-full border"
+                  style={{
+                    backgroundColor: `${accentColor}08`,
+                    borderColor: `${accentColor}24`,
+                    gap: `${density.sectionGap}px`,
+                  }}
+                >
+                  {isFirstPage && (
+                    <>
+                      {renderEducationAll()}
+                      {renderSidebarMetaSections(false, 'bars')}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1339,22 +1487,24 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
 
               {isSwiss ? (
                 <div className="grid grid-cols-12 gap-5 flex-1">
-                  <div
-                    className="col-span-4 rounded-xl p-3.5 border flex flex-col justify-start h-full"
-                    style={{
-                      backgroundColor: `${accentColor}07`,
-                      borderColor: `${accentColor}22`,
-                      gap: `${density.sectionGap}px`,
-                    }}
-                  >
-                    {isFirstPage && (
-                      <>
-                        {renderEducationAll()}
-                        {renderSidebarMetaSections(false, 'dots')}
-                      </>
-                    )}
-                  </div>
-                  <div className="col-span-8 flex flex-col justify-start">
+                  {(validEducation.length > 0 || hasSidebarMetaContent) && (
+                    <div
+                      className="col-span-4 rounded-xl p-3.5 border flex flex-col justify-start h-full"
+                      style={{
+                        backgroundColor: `${accentColor}07`,
+                        borderColor: `${accentColor}22`,
+                        gap: `${density.sectionGap}px`,
+                      }}
+                    >
+                      {isFirstPage && (
+                        <>
+                          {renderEducationAll()}
+                          {renderSidebarMetaSections(false, 'dots')}
+                        </>
+                      )}
+                    </div>
+                  )}
+                  <div className={validEducation.length > 0 || hasSidebarMetaContent ? 'col-span-8 flex flex-col justify-start' : 'col-span-12 flex flex-col justify-start'}>
                     {renderPageBlocks(pageBlockIds, {
                       boxedSummary: true,
                       compactExpCards: false,

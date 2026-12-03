@@ -105,17 +105,21 @@ function buildExperienceParagraphs(
         keepLines: true,
         spacing: { before: sc(110, spacingScale), after: sc(30, spacingScale) },
         children: [
-          new TextRun({
-            text: exp.role || 'Poste',
-            bold: true,
-            size: fs(22, fontDelta),
-            color: '0F172A',
-            font,
-          }),
+          ...(exp.role
+            ? [
+                new TextRun({
+                  text: exp.role,
+                  bold: true,
+                  size: fs(22, fontDelta),
+                  color: '0F172A',
+                  font,
+                }),
+              ]
+            : []),
           ...(exp.company
             ? [
                 new TextRun({
-                  text: ` — ${exp.company}`,
+                  text: exp.role ? ` — ${exp.company}` : exp.company,
                   bold: true,
                   size: fs(21, fontDelta),
                   color: accentHex,
@@ -192,17 +196,21 @@ function buildEducationParagraphs(
         keepLines: true,
         spacing: { before: sc(90, spacingScale), after: sc(30, spacingScale) },
         children: [
-          new TextRun({
-            text: edu.degree || 'Diplôme',
-            bold: true,
-            size: fs(21, fontDelta),
-            color: '0F172A',
-            font,
-          }),
+          ...(edu.degree
+            ? [
+                new TextRun({
+                  text: edu.degree,
+                  bold: true,
+                  size: fs(21, fontDelta),
+                  color: '0F172A',
+                  font,
+                }),
+              ]
+            : []),
           ...(edu.school
             ? [
                 new TextRun({
-                  text: ` — ${edu.school}`,
+                  text: edu.degree ? ` — ${edu.school}` : edu.school,
                   size: fs(20, fontDelta),
                   color: accentHex,
                   bold: true,
@@ -261,15 +269,26 @@ function buildProjectsParagraphs(
         keepLines: true,
         spacing: { before: sc(80, spacingScale), after: sc(30, spacingScale) },
         children: [
-          new TextRun({
-            text: proj.title || 'Projet',
-            bold: true,
-            size: fs(21, fontDelta),
-            color: '0F172A',
-            font,
-          }),
+          ...(proj.title
+            ? [
+                new TextRun({
+                  text: proj.title,
+                  bold: true,
+                  size: fs(21, fontDelta),
+                  color: '0F172A',
+                  font,
+                }),
+              ]
+            : []),
           ...(proj.role
-            ? [new TextRun({ text: ` — ${proj.role}`, size: fs(20, fontDelta), color: accentHex, font })]
+            ? [
+                new TextRun({
+                  text: proj.title ? ` — ${proj.role}` : proj.role,
+                  size: fs(20, fontDelta),
+                  color: accentHex,
+                  font,
+                }),
+              ]
             : []),
           ...(proj.period
             ? [new TextRun({ text: ` (${proj.period})`, size: fs(18, fontDelta), color: '64748B', font })]
@@ -507,7 +526,7 @@ export function buildLayoutPreservingDocxDocument(
           spacing: { after: sc(50, spacingScale) },
           children: [
             new TextRun({
-              text: cv.fullName || 'Candidat',
+              text: cv.fullName || '',
               bold: true,
               size: fs(32, fontDelta),
               color: sbHeadingHex,
@@ -572,7 +591,7 @@ export function buildLayoutPreservingDocxDocument(
           spacing: { after: sc(50, spacingScale) },
           children: [
             new TextRun({
-              text: cv.fullName || 'Candidat',
+              text: cv.fullName || '',
               bold: true,
               size: fs(36, fontDelta),
               color: '0F172A',
@@ -699,7 +718,7 @@ export function buildLayoutPreservingDocxDocument(
                   spacing: { after: 50 },
                   children: [
                     new TextRun({
-                      text: cv.fullName || 'Candidat',
+                      text: cv.fullName || '',
                       bold: true,
                       size: fs(38, fontDelta),
                       color: 'FFFFFF',
@@ -749,7 +768,7 @@ export function buildLayoutPreservingDocxDocument(
         spacing: { after: sc(60, spacingScale) },
         children: [
           new TextRun({
-            text: cv.fullName || 'Votre Nom',
+            text: cv.fullName || '',
             bold: true,
             size: fs(40, fontDelta),
             color: '0F172A',

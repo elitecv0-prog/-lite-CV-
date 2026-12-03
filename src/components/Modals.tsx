@@ -23,6 +23,7 @@ import { APP_VERSION } from '../lib/appVersion';
 import { fileToBase64 } from '../lib/exportCv';
 import { getOfferPriceDisplay } from '../lib/pricing';
 import { CommerceSettings, CvData, HomeSettings, OfferItem, UserCvDoc } from '../types/cv';
+import { ImportVerificationPanel } from './ImportVerificationPanel';
 
 /* -------------------- PRICING MODAL -------------------- */
 export const PricingModal: React.FC<{
@@ -154,6 +155,40 @@ export const HelpModal: React.FC<{
 };
 
 /* -------------------- IMPORT CV MODAL -------------------- */
+const INVALID_EXTRACTED_VALUES = new Set([
+  'null',
+  'undefined',
+  'n/a',
+  'na',
+  'none',
+  'non précisé',
+  'non precise',
+  'non renseigné',
+  'non renseigne',
+  'non spécifié',
+  'non specifie',
+  'inconnu',
+  'à compléter',
+  'a completer',
+  'non trouvé',
+  'non trouve',
+  '-',
+  '--',
+]);
+
+function cleanImportedText(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (INVALID_EXTRACTED_VALUES.has(trimmed.toLowerCase())) return '';
+  return trimmed;
+}
+
+function cleanImportedArray(arr: unknown): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr.map((item) => cleanImportedText(item)).filter(Boolean);
+}
+
 export const ImportCvModal: React.FC<{
   open: boolean;
   onClose: () => void;
@@ -162,12 +197,30 @@ export const ImportCvModal: React.FC<{
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [pastedText, setPastedText] = useState('');
+  const [verifiedDraft, setVerifiedDraft] = useState<CvData | null>(null);
+  const [sourceName, setSourceName] = useState<string>('');
 
   if (!open) return null;
 
+  const resetAndClose = () => {
+    setError('');
+    setPastedText('');
+    setVerifiedDraft(null);
+    setSourceName('');
+    setLoading(false);
+    onClose();
+  };
+
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    if (file.size > 25 * 1024 * 1024) {
+      setError('Fichier trop volumineux (max 25 Mo). Compressez le PDF ou collez le texte.');
+      return;
+    }
+
     setError('');
     setLoading(true);
     try {
@@ -183,8 +236,8 @@ export const ImportCvModal: React.FC<{
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Importation impossible');
-      onImported(normalizeImportedCv(json.cvData));
-      onClose();
+      setSourceName(file.name);
+      setVerifiedDraft(normalizeImportedCv(json.cvData));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de l’analyse du fichier.');
     } finally {
@@ -193,7 +246,7 @@ export const ImportCvModal: React.FC<{
   };
 
   const handlePasteImport = async () => {
-    if (pastedText.trim().length < 30) {
+    if (pastedText.trim().length < 25) {
       setError('Collez au moins quelques lignes de votre CV.');
       return;
     }
@@ -210,14 +263,53 @@ export const ImportCvModal: React.FC<{
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Analyse impossible');
-      onImported(normalizeImportedCv(json.cvData));
-      onClose();
+      setSourceName('Texte collé');
+      setVerifiedDraft(normalizeImportedCv(json.cvData));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de l’analyse.');
     } finally {
       setLoading(false);
     }
   };
+
+  if (verifiedDraft) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-3 sm:p-5">
+        <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white border border-slate-200/90 shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-100 px-5 sm:px-7 py-4 shrink-0">
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
+                Voici ce que nous avons lu dans votre CV
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Vérifiez et complétez si besoin les champs ci-dessous, puis validez pour voir votre CV.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={resetAndClose}
+              className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <ImportVerificationPanel
+            initialCv={verifiedDraft}
+            sourceName={sourceName || 'Document importé'}
+            onBackToUpload={() => {
+              setVerifiedDraft(null);
+              setError('');
+            }}
+            onConfirm={(validatedCv) => {
+              onImported(validatedCv);
+              resetAndClose();
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
@@ -233,7 +325,7 @@ export const ImportCvModal: React.FC<{
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={resetAndClose}
             className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
@@ -249,15 +341,15 @@ export const ImportCvModal: React.FC<{
             )}
             <span className="mt-2 text-sm font-semibold text-[#0F172A] text-center">
               {loading
-                ? 'Extraction intelligente en cours...'
+                ? 'Lecture fidèle du document en cours...'
                 : 'Sélectionner un fichier (PDF, Word, Photo)'}
             </span>
             <span className="mt-1 text-xs text-[#64748B]">
-              Formats acceptés : .pdf, .docx, .jpg, .png
+              Formats acceptés : .pdf, .docx, .txt, .jpg, .png (même longs)
             </span>
             <input
               type="file"
-              accept=".pdf,.docx,image/*"
+              accept=".pdf,.docx,.doc,.txt,image/*"
               onChange={handleFile}
               disabled={loading}
               className="hidden"
@@ -281,12 +373,12 @@ export const ImportCvModal: React.FC<{
               onClick={handlePasteImport}
               className="mt-2.5 w-full rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
             >
-              Analyser et remplir mon CV
+              Analyser et vérifier les données lues
             </button>
           </div>
 
           {error && (
-            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 leading-relaxed">
               {error}
             </p>
           )}
@@ -296,45 +388,64 @@ export const ImportCvModal: React.FC<{
   );
 };
 
-function normalizeImportedCv(raw: Partial<CvData>): CvData {
+function normalizeImportedCv(raw: Partial<CvData> | undefined): CvData {
+  const src = raw || {};
+  const skills = cleanImportedArray(src.skills);
+  const validSkillLevels = Array.isArray(src.skillLevels)
+    ? src.skillLevels
+        .map((s) => ({
+          name: cleanImportedText(s?.name),
+          level: typeof s?.level === 'number' && Number.isFinite(s.level) ? Math.round(s.level) : 0,
+        }))
+        .filter((s) => s.name && s.level > 0 && s.level <= 100)
+    : [];
+
   return {
-    fullName: raw.fullName || '',
-    headline: raw.headline || '',
-    email: raw.email || '',
-    phone: raw.phone || '',
-    location: raw.location || '',
-    website: raw.website || '',
-    fontFamily: raw.fontFamily || 'sans',
-    summary: raw.summary || '',
-    experiences: Array.isArray(raw.experiences)
-      ? raw.experiences.map((e) => ({
-          role: e.role || '',
-          company: e.company || '',
-          period: e.period || '',
-          location: e.location || '',
-          highlights: Array.isArray(e.highlights) ? e.highlights : [],
-        }))
+    fullName: cleanImportedText(src.fullName),
+    headline: cleanImportedText(src.headline),
+    email: cleanImportedText(src.email),
+    phone: cleanImportedText(src.phone),
+    location: cleanImportedText(src.location),
+    website: cleanImportedText(src.website),
+    fontFamily: src.fontFamily || 'sans',
+    summary: cleanImportedText(src.summary),
+    experiences: Array.isArray(src.experiences)
+      ? src.experiences
+          .map((e) => ({
+            role: cleanImportedText(e?.role),
+            company: cleanImportedText(e?.company),
+            period: cleanImportedText(e?.period),
+            location: cleanImportedText(e?.location),
+            highlights: cleanImportedArray(e?.highlights),
+          }))
+          .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
       : [],
-    education: Array.isArray(raw.education)
-      ? raw.education.map((ed) => ({
-          degree: ed.degree || '',
-          school: ed.school || '',
-          period: ed.period || '',
-          details: ed.details || '',
-        }))
+    education: Array.isArray(src.education)
+      ? src.education
+          .map((ed) => ({
+            degree: cleanImportedText(ed?.degree),
+            school: cleanImportedText(ed?.school),
+            period: cleanImportedText(ed?.period),
+            details: cleanImportedText(ed?.details),
+          }))
+          .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
       : [],
-    skills: Array.isArray(raw.skills) ? raw.skills : [],
-    languages: Array.isArray(raw.languages) ? raw.languages : [],
-    certifications: Array.isArray(raw.certifications) ? raw.certifications : [],
-    projects: Array.isArray(raw.projects)
-      ? raw.projects.map((p) => ({
-          title: p.title || '',
-          role: p.role || '',
-          period: p.period || '',
-          description: p.description || '',
-        }))
+    skills,
+    ...(validSkillLevels.length > 0 ? { skillLevels: validSkillLevels } : {}),
+    qualities: cleanImportedArray(src.qualities),
+    languages: cleanImportedArray(src.languages),
+    certifications: cleanImportedArray(src.certifications),
+    projects: Array.isArray(src.projects)
+      ? src.projects
+          .map((p) => ({
+            title: cleanImportedText(p?.title),
+            role: cleanImportedText(p?.role),
+            period: cleanImportedText(p?.period),
+            description: cleanImportedText(p?.description),
+          }))
+          .filter((p) => p.title || p.role || p.period || p.description)
       : [],
-    interests: Array.isArray(raw.interests) ? raw.interests : [],
+    interests: cleanImportedArray(src.interests),
   };
 }
 

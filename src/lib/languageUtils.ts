@@ -59,9 +59,7 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     lower.includes('courant') ||
     lower.includes('fluent') ||
     lower.includes('maîtrise') ||
-    lower.includes('maitrise') ||
-    lower.includes('exécutif') ||
-    lower.includes('executif')
+    lower.includes('maitrise')
   ) {
     return 'Courant (C1)';
   }
@@ -71,13 +69,7 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     lower.includes('intermediaire avance') ||
     lower.includes('avancé') ||
     lower.includes('avance') ||
-    lower.includes('professionnel') ||
-    lower.includes('technique') ||
-    lower.includes('affaires') ||
-    lower.includes('juridique') ||
-    lower.includes('médical') ||
-    lower.includes('medical') ||
-    lower.includes('scientifique')
+    lower.includes('professionnel')
   ) {
     return 'Intermédiaire avancé (B2)';
   }

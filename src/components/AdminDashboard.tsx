@@ -31,7 +31,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { ACCENT_PALETTE, DEFAULT_CV_DATA } from '../data/templates';
+import { ACCENT_PALETTE, EMPTY_CV_DATA } from '../data/templates';
 import {
   ADMIN_EMAIL,
   isAdminEmail,
@@ -372,9 +372,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const token = generateUnguessableToken(32);
 
       let parsedCv: CvData = {
-        ...DEFAULT_CV_DATA,
+        ...EMPTY_CV_DATA,
         fullName: clientName.trim(),
-        headline: cvTitle.trim() || 'Candidat',
+        headline: cvTitle.trim(),
       };
       let layoutMeta: DocxLayoutMeta | undefined;
       let finalPdfFile: File | null = pdfFile;
@@ -395,6 +395,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           experiences: Array.isArray(incoming.experiences) ? incoming.experiences : [],
           education: Array.isArray(incoming.education) ? incoming.education : [],
           skills: Array.isArray(incoming.skills) ? incoming.skills : [],
+          ...(Array.isArray(incoming.skillLevels) && incoming.skillLevels.length > 0
+            ? { skillLevels: incoming.skillLevels }
+            : {}),
           qualities: Array.isArray(incoming.qualities) ? incoming.qualities : [],
           languages: Array.isArray(incoming.languages) ? incoming.languages : [],
           certifications: Array.isArray(incoming.certifications) ? incoming.certifications : [],
@@ -420,7 +423,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             mergeParsedCv(json.cvData);
           }
         } catch {
-          // Keep clean fallback preview data
+          // Keep empty parsedCv rather than sample data
         }
       };
 
