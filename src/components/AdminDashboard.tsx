@@ -63,6 +63,7 @@ import {
   tryUploadToFirebaseStorage,
 } from '../lib/firebase';
 import { formatCurrencyAmount, getOfferPriceDisplay } from '../lib/pricing';
+import { resolvePublicAppUrl } from '../lib/publicUrl';
 import {
   CommerceSettings,
   CurrencyCode,
@@ -350,10 +351,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const effectivePublicBase = (settings.publicAppUrl || publicAppUrl)
-    .trim()
-    .replace(/\/+$/, '')
-    .replace('ais-dev-', 'ais-pre-');
+  const effectivePublicBase = resolvePublicAppUrl({
+    adminConfiguredUrl: settings.publicAppUrl,
+    serverPublicUrl: publicAppUrl,
+  });
 
   const buildPrivateUrl = (token: string) => `${effectivePublicBase}/?cv=${token}`;
 

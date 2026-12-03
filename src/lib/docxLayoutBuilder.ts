@@ -12,9 +12,9 @@ import {
   VerticalAlign,
   WidthType,
 } from 'docx';
-import { computeCvDensity } from './cvDensity';
-import { formatLanguageDisplayLabel } from './languageUtils';
-import { CvData } from '../types/cv';
+import { computeCvDensity } from './cvDensity.ts';
+import { formatLanguageDisplayLabel } from './languageUtils.ts';
+import type { CvData } from '../types/cv.ts';
 
 export interface DocxLayoutMeta {
   layoutStyle?: 'two-col-left' | 'two-col-right' | 'top-banner' | 'single-col';

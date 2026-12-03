@@ -1,5 +1,5 @@
-import { CvData, TemplateLayout } from '../types/cv';
-import type { DocxLayoutMeta } from './docxLayoutBuilder';
+import type { CvData, TemplateLayout } from '../types/cv.ts';
+import type { DocxLayoutMeta } from './docxLayoutBuilder.ts';
 
 export type CvDensityMode = 'airy' | 'normal' | 'compact';
 

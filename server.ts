@@ -8,8 +8,9 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import mammoth from 'mammoth';
 import { Packer } from 'docx';
 import { GoogleGenAI, Type } from '@google/genai';
-import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder';
-import type { CvData } from './src/types/cv';
+import { APP_VERSION } from './src/lib/appVersion.ts';
+import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder.ts';
+import type { CvData } from './src/types/cv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,7 +53,10 @@ function getAiClient(): GoogleGenAI {
 function toPublicHttpsUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
-  let normalized = trimmed.replace('ais-dev-', 'ais-pre-');
+  if (trimmed.includes('ais-dev-') || trimmed.includes('ais-pre-')) {
+    return '';
+  }
+  let normalized = trimmed;
   if (normalized.startsWith('http://') && !normalized.includes('localhost') && !normalized.includes('127.0.0.1')) {
     normalized = normalized.replace(/^http:\/\//, 'https://');
   }
@@ -170,11 +174,18 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/version', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json({ version: APP_VERSION });
+  });
+
   app.get('/api/config/public-url', (req: Request, res: Response) => {
-    const envUrl = process.env.APP_URL || '';
+    const envPublic = process.env.PUBLIC_APP_URL || process.env.APP_URL || '';
     const forwardedHost = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
     const inferred = forwardedHost ? `https://${forwardedHost}` : '';
-    const publicUrl = toPublicHttpsUrl(envUrl || inferred);
+    const publicUrl = toPublicHttpsUrl(envPublic) || toPublicHttpsUrl(inferred);
     res.json({ publicUrl });
   });
 
@@ -730,6 +741,20 @@ async function startServer() {
     }
   });
 
+  app.use((req: Request, res: Response, next) => {
+    if (
+      req.path === '/' ||
+      req.path === '/index.html' ||
+      req.path === '/sw.js' ||
+      req.path === '/manifest.json'
+    ) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -739,8 +764,24 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (filePath.endsWith('.html') || base === 'sw.js' || base === 'manifest.json') {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

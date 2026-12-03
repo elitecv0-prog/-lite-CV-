@@ -56,6 +56,8 @@ interface CvWorkspaceProps {
   savedCvId?: string | null;
   initialUnlocked?: boolean;
   initialCoverLetter?: string;
+  initialAccentColor?: string;
+  initialStepIndex?: number;
   onBackHome: () => void;
   onOpenImport: () => void;
   onOpenAccount: () => void;
@@ -103,6 +105,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   savedCvId,
   initialUnlocked = false,
   initialCoverLetter = '',
+  initialAccentColor,
+  initialStepIndex = 0,
   onBackHome,
   onOpenImport,
   onOpenAccount,
@@ -110,10 +114,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 }) => {
   const [cv, setCv] = useState<CvData>(initialCv);
   const [templateId, setTemplateId] = useState<string>(initialTemplate.id);
-  const [accentColor, setAccentColor] = useState<string>(initialTemplate.accentColor);
+  const [accentColor, setAccentColor] = useState<string>(
+    initialAccentColor || initialTemplate.accentColor
+  );
   const [isUnlocked, setIsUnlocked] = useState<boolean>(initialUnlocked);
   const [currentCvId, setCurrentCvId] = useState<string | null>(savedCvId || null);
-  const [stepIndex, setStepIndex] = useState<number>(0);
+  const [stepIndex, setStepIndex] = useState<number>(
+    Math.max(0, Math.min(STEP_TITLES.length - 1, initialStepIndex))
+  );
   const [languageRows, setLanguageRows] = useState<LanguageEntry[]>(() =>
     buildLanguageRowsFromCv(initialCv.languages)
   );
@@ -159,8 +167,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
   useEffect(() => {
     setTemplateId(initialTemplate.id);
-    setAccentColor(initialTemplate.accentColor);
-  }, [initialTemplate.id, initialTemplate.accentColor]);
+    setAccentColor(initialAccentColor || initialTemplate.accentColor);
+  }, [initialTemplate.id, initialTemplate.accentColor, initialAccentColor]);
 
   useEffect(() => {
     setIsUnlocked(initialUnlocked);
@@ -482,15 +490,15 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const whatsappProofUrl = buildWhatsAppUrl(commerce.whatsappNumber, whatsappProofMessage);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-12">
+    <div className="min-h-screen bg-[#F8FAFC] pb-12">
       {/* Top Workspace Bar */}
-      <div className="bg-white border-b border-slate-200 px-4 py-2.5">
+      <div className="bg-white border-b border-slate-200/90 shadow-[0_1px_10px_rgba(15,23,42,0.03)] px-4 py-2.5">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onBackHome}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
             >
               <ArrowLeft className="w-4 h-4" />
               Modèles
@@ -498,9 +506,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
             <button
               type="button"
               onClick={onOpenImport}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
             >
-              <FileUp className="w-4 h-4 text-blue-700" />
+              <FileUp className="w-4 h-4 text-[#9A7420]" />
               <span>Importer mon CV</span>
             </button>
           </div>
@@ -509,9 +517,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setPreviewModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9A24D]/55 bg-[#C9A24D]/12 px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
             >
-              <Eye className="w-4 h-4" />
+              <Eye className="w-4 h-4 text-[#9A7420]" />
               <span>Voir l’aperçu</span>
             </button>
 
@@ -519,9 +527,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               type="button"
               onClick={() => void handleSaveToAccount(false)}
               disabled={saving}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
             >
-              <Save className="w-4 h-4 text-slate-600" />
+              <Save className="w-4 h-4 text-[#64748B]" />
               <span className="hidden sm:inline">
                 {saveNotice || (user ? 'Sauvegarder' : 'Sauvegarder')}
               </span>
@@ -533,7 +541,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                   type="button"
                   onClick={handleDownloadPdf}
                   disabled={exporting !== null}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                 >
                   {exporting === 'pdf' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -546,7 +554,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                   type="button"
                   onClick={handleDownloadWord}
                   disabled={exporting !== null}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 min-h-[40px]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                 >
                   {exporting === 'word' ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -560,7 +568,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={handleUnlockRequestClick}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[40px]"
               >
                 <Lock className="w-3.5 h-3.5" />
                 <span>Télécharger : {priceDisplay.primaryText}</span>
@@ -574,19 +582,19 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
       <div className="max-w-7xl mx-auto px-4 pt-4 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT COLUMN: 11-STEP GUIDED WIZARD */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+          <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-sm">
             {/* Progress Header */}
-            <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-slate-100 bg-slate-50/60">
+            <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-slate-100 bg-[#F8FAFC]/80">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#8A661A]">
                     Étape {stepIndex + 1} sur {STEP_TITLES.length}
                   </p>
-                  <h2 className="text-base sm:text-lg font-bold text-slate-900 font-display mt-0.5">
+                  <h2 className="text-base sm:text-lg font-bold text-[#0F172A] font-display mt-0.5">
                     {STEP_TITLES[stepIndex]}
                   </h2>
                 </div>
-                <span className="text-xs font-bold text-slate-600 font-mono-tabular">
+                <span className="text-xs font-bold text-[#64748B] font-mono-tabular">
                   {progressPercent}%
                 </span>
               </div>
@@ -594,7 +602,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {/* Progress Bar */}
               <div className="mt-3 h-2 w-full rounded-full bg-slate-200 overflow-hidden">
                 <div
-                  className="h-full bg-blue-700 rounded-full transition-all duration-300"
+                  className="h-full bg-[#C9A24D] rounded-full transition-all duration-300"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
@@ -610,12 +618,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       type="button"
                       onClick={() => goToStep(i)}
                       title={title}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 transition-all duration-200 ${
                         active
-                          ? 'bg-blue-700 text-white'
+                          ? 'bg-[#0F172A] text-[#C9A24D] shadow-2xs'
                           : done
-                          ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                          : 'bg-white text-slate-500 border border-slate-200 hover:text-slate-800'
+                          ? 'bg-[#C9A24D]/16 text-[#0F172A] border border-[#C9A24D]/50'
+                          : 'bg-white text-[#64748B] border border-slate-200 hover:text-[#0F172A]'
                       }`}
                     >
                       {i + 1}
@@ -636,23 +644,23 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {/* STEP 1: INFORMATIONS PERSONNELLES */}
               {stepIndex === 0 && (
                 <div className="space-y-3.5">
-                  <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3 flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-slate-700">
+                  <div className="rounded-xl border border-[#C9A24D]/45 bg-[#C9A24D]/8 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-[#0F172A]">
                       Vous avez déjà un CV ? Importez-le pour remplir automatiquement.
                     </p>
                     <button
                       type="button"
                       onClick={onOpenImport}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 min-h-[36px]"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-[#C9A24D]/60 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[36px]"
                     >
-                      <FileUp className="w-3.5 h-3.5" />
+                      <FileUp className="w-3.5 h-3.5 text-[#9A7420]" />
                       Importer mon CV
                     </button>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         Nom complet
                       </label>
                       <input
@@ -660,11 +668,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.fullName}
                         onChange={(e) => setCv({ ...cv, fullName: e.target.value })}
                         placeholder="Ex : Aïcha Mensah"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         Poste visé
                       </label>
                       <input
@@ -672,14 +680,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.headline}
                         onChange={(e) => setCv({ ...cv, headline: e.target.value })}
                         placeholder="Ex : Analyste Financière"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         E-mail
                       </label>
                       <input
@@ -687,11 +695,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.email}
                         onChange={(e) => setCv({ ...cv, email: e.target.value })}
                         placeholder="Ex : prenom.nom@exemple.com"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         Téléphone
                       </label>
                       <input
@@ -699,14 +707,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.phone}
                         onChange={(e) => setCv({ ...cv, phone: e.target.value })}
                         placeholder="Ex : +229 01 00 00 00"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         Ville / Pays
                       </label>
                       <input
@@ -714,11 +722,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.location}
                         onChange={(e) => setCv({ ...cv, location: e.target.value })}
                         placeholder="Ex : Cotonou, Bénin"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                         LinkedIn / Portfolio
                       </label>
                       <input
@@ -726,17 +734,17 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         value={cv.website}
                         onChange={(e) => setCv({ ...cv, website: e.target.value })}
                         placeholder="Ex : linkedin.com/in/votre-nom"
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                       Photo (facultative)
                     </label>
                     <div className="flex flex-wrap items-center gap-3">
-                      <label className="cursor-pointer rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[44px] inline-flex items-center">
+                      <label className="cursor-pointer rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs transition-all duration-200 min-h-[44px] inline-flex items-center">
                         Choisir une photo
                         <input
                           type="file"
@@ -763,7 +771,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 1 && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="block text-xs font-semibold text-slate-700">
+                    <label className="block text-xs font-semibold text-[#0F172A]">
                       Résumez votre parcours et votre valeur ajoutée en 3 à 4 lignes
                     </label>
                     <button
@@ -774,12 +782,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           setCv((prev) => ({ ...prev, summary: improved }))
                         )
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 active:scale-[0.98] transition-all duration-200 disabled:opacity-50"
                     >
                       {improvingKey === 'summary' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
+                        <Sparkles className="w-3.5 h-3.5 text-[#9A7420]" />
                       )}
                       Améliorer avec l’IA
                     </button>
@@ -789,7 +797,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                     value={cv.summary}
                     onChange={(e) => setCv({ ...cv, summary: e.target.value })}
                     placeholder="Ex : Responsable logistique avec 5 ans d’expérience dans la gestion des stocks et la coordination import/export, ayant réduit les délais de livraison de 20 %."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none leading-relaxed"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none leading-relaxed transition-all duration-200"
                   />
                 </div>
               )}
@@ -798,7 +806,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 2 && (
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-[#64748B]">
                       Ajoutez vos expériences de la plus récente à la plus ancienne.
                     </p>
                     <button
@@ -812,16 +820,16 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           ],
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/14 border border-[#C9A24D]/55 px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/24 active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 text-[#9A7420]" />
                       Ajouter une expérience
                     </button>
                   </div>
 
                   {cv.experiences.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-[#64748B]">
                         Aucune expérience ajoutée pour le moment.
                       </p>
                       <button
@@ -834,7 +842,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             ],
                           })
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                       >
                         <Plus className="w-4 h-4" />
                         Ajouter ma première expérience
@@ -845,10 +853,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       {cv.experiences.map((exp, idx) => (
                         <div
                           key={idx}
-                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-[#F8FAFC]/60"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-500">
+                            <span className="text-xs font-bold text-[#64748B]">
                               Expérience #{idx + 1}
                             </span>
                             <button
@@ -875,7 +883,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               next[idx] = { ...exp, role: e.target.value };
                               setCv({ ...cv, experiences: next });
                             }}
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-slate-400"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
 
                           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -888,7 +896,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 next[idx] = { ...exp, company: e.target.value };
                                 setCv({ ...cv, experiences: next });
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                             />
                             <input
                               type="text"
@@ -899,7 +907,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 next[idx] = { ...exp, period: e.target.value };
                                 setCv({ ...cv, experiences: next });
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                             />
                             <input
                               type="text"
@@ -910,12 +918,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 next[idx] = { ...exp, location: e.target.value };
                                 setCv({ ...cv, experiences: next });
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                             />
                           </div>
 
                           <div className="flex items-center justify-between pt-1">
-                            <label className="text-[11px] font-semibold text-slate-600">
+                            <label className="text-[11px] font-semibold text-[#64748B]">
                               Missions & résultats chiffrés (une ligne par point)
                             </label>
                             <button
@@ -939,12 +947,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   }
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 transition-all duration-200 disabled:opacity-50"
                             >
                               {improvingKey === `exp-${idx}` ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
-                                <Sparkles className="w-3 h-3" />
+                                <Sparkles className="w-3 h-3 text-[#9A7420]" />
                               )}
                               Améliorer avec l’IA
                             </button>
@@ -961,7 +969,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               next[idx] = { ...exp, highlights: e.target.value.split('\n') };
                               setCv({ ...cv, experiences: next });
                             }}
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400 leading-relaxed"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] leading-relaxed focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
                         </div>
                       ))}
@@ -974,7 +982,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 3 && (
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-[#64748B]">
                       Ajoutez vos diplômes universitaires, formations ou baccalauréat.
                     </p>
                     <button
@@ -988,16 +996,16 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           ],
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/14 border border-[#C9A24D]/55 px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/24 active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 text-[#9A7420]" />
                       Ajouter une formation
                     </button>
                   </div>
 
                   {cv.education.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-[#64748B]">
                         Aucune formation ajoutée pour le moment.
                       </p>
                       <button
@@ -1008,7 +1016,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             education: [{ degree: '', school: '', period: '', details: '' }],
                           })
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                       >
                         <Plus className="w-4 h-4" />
                         Ajouter une formation
@@ -1019,10 +1027,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       {cv.education.map((edu, idx) => (
                         <div
                           key={idx}
-                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-[#F8FAFC]/60"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-slate-500">
+                            <span className="text-xs font-bold text-[#64748B]">
                               Formation #{idx + 1}
                             </span>
                             <button
@@ -1048,7 +1056,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               next[idx] = { ...edu, degree: e.target.value };
                               setCv({ ...cv, education: next });
                             }}
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-slate-400"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                             <input
@@ -1060,7 +1068,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 next[idx] = { ...edu, school: e.target.value };
                                 setCv({ ...cv, education: next });
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                             />
                             <input
                               type="text"
@@ -1071,7 +1079,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 next[idx] = { ...edu, period: e.target.value };
                                 setCv({ ...cv, education: next });
                               }}
-                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                             />
                           </div>
                           <input
@@ -1083,7 +1091,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               next[idx] = { ...edu, details: e.target.value };
                               setCv({ ...cv, education: next });
                             }}
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
                         </div>
                       ))}
@@ -1096,7 +1104,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 4 && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-slate-700">
+                    <label className="text-xs font-semibold text-[#0F172A]">
                       Listez vos compétences clés séparées par des virgules
                     </label>
                     <button
@@ -1117,12 +1125,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             }))
                         )
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 active:scale-[0.98] transition-all duration-200 disabled:opacity-50"
                     >
                       {improvingKey === 'skills' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
+                        <Sparkles className="w-3.5 h-3.5 text-[#9A7420]" />
                       )}
                       Améliorer avec l’IA
                     </button>
@@ -1140,14 +1148,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       })
                     }
                     placeholder="Ex : Analyse financière, Excel avancé, Power BI, Normes SYSCOHADA, Gestion de projet"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                   />
                   {cv.skills.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {cv.skills.map((skill, idx) => (
                         <span
                           key={idx}
-                          className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
+                          className="rounded-xl bg-[#F8FAFC] border border-slate-200 px-2.5 py-1 text-xs font-medium text-[#0F172A]"
                         >
                           {skill}
                         </span>
@@ -1161,7 +1169,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 5 && (
                 <div className="space-y-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-[#64748B]">
                       Indiquez vos langues et sélectionnez votre niveau pour chacune.
                     </p>
                     <button
@@ -1170,7 +1178,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         const nextRows = [...languageRows, { name: '', level: '' }];
                         setLanguageRows(nextRows);
                       }}
-                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/14 border border-[#C9A24D]/55 px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/24 active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                     >
                       + Ajouter une langue
                     </button>
@@ -1199,11 +1207,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       return (
                         <div
                           key={idx}
-                          className="rounded-xl border border-slate-200 p-3 bg-slate-50/40"
+                          className="rounded-xl border border-slate-200 p-3 bg-[#F8FAFC]/60"
                         >
                           <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
                             <div className="sm:col-span-6">
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
                                 Langue
                               </label>
                               <input
@@ -1216,12 +1224,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   syncRows(next);
                                 }}
                                 placeholder="Ex : Français, Anglais, Fon, Yoruba..."
-                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none min-h-[42px]"
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none min-h-[42px] transition-all duration-200"
                               />
                             </div>
 
                             <div className="sm:col-span-5">
-                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              <label className="block text-[11px] font-semibold text-[#64748B] mb-1">
                                 Niveau
                               </label>
                               <select
@@ -1231,7 +1239,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   next[idx] = { ...row, level: e.target.value };
                                   syncRows(next);
                                 }}
-                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:ring-2 focus:ring-blue-600 outline-none min-h-[42px]"
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-[#0F172A] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none min-h-[42px] transition-all duration-200"
                               >
                                 <option value="">Choisir un niveau</option>
                                 {LANGUAGE_LEVEL_OPTIONS.map((opt) => (
@@ -1254,7 +1262,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                     syncRows(languageRows.filter((_, i) => i !== idx));
                                   }
                                 }}
-                                className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 px-2.5 min-h-[42px] min-w-[42px]"
+                                className="inline-flex items-center justify-center rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 px-2.5 min-h-[42px] min-w-[42px] transition-colors duration-200"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -1267,7 +1275,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
                   {/* Quick tap suggestions for mobile convenience */}
                   <div className="pt-1">
-                    <p className="text-[11px] font-semibold text-slate-500 mb-1.5">
+                    <p className="text-[11px] font-semibold text-[#64748B] mb-1.5">
                       Suggestions rapides :
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -1294,7 +1302,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 languages: next.map((item) => formatLanguageEntry(item)).filter(Boolean),
                               }));
                             }}
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-blue-300 hover:text-blue-800 disabled:opacity-45 disabled:cursor-not-allowed"
+                            className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:border-[#C9A24D] hover:bg-[#C9A24D]/10 transition-colors duration-200 disabled:opacity-45 disabled:cursor-not-allowed"
                           >
                             + {suggestion}
                           </button>
@@ -1309,7 +1317,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 6 && (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-slate-700">
+                    <label className="text-xs font-semibold text-[#0F172A]">
                       Certifications, attestations ou formations courtes (séparées par des virgules)
                     </label>
                     <button
@@ -1330,12 +1338,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             }))
                         )
                       }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 active:scale-[0.98] transition-all duration-200 disabled:opacity-50"
                     >
                       {improvingKey === 'certs' ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
+                        <Sparkles className="w-3.5 h-3.5 text-[#9A7420]" />
                       )}
                       Améliorer avec l’IA
                     </button>
@@ -1353,7 +1361,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       })
                     }
                     placeholder="Ex : Certification Power BI Analyst, Google Digital Marketing, Gestion de Projet PMP"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                   />
                 </div>
               )}
@@ -1362,7 +1370,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 7 && (
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-[#64748B]">
                       Mettez en valeur vos projets marquants, missions freelance ou réalisations.
                     </p>
                     <button
@@ -1376,16 +1384,16 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           ],
                         })
                       }
-                      className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 min-h-[40px]"
+                      className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/14 border border-[#C9A24D]/55 px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#C9A24D]/24 active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                     >
-                      <Plus className="w-4 h-4" />
+                      <Plus className="w-4 h-4 text-[#9A7420]" />
                       Ajouter un projet
                     </button>
                   </div>
 
                   {!cv.projects || cv.projects.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center space-y-3">
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-[#64748B]">
                         Aucun projet ajouté (vous pouvez aussi passer cette étape).
                       </p>
                       <button
@@ -1396,7 +1404,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             projects: [{ title: '', role: '', period: '', description: '' }],
                           })
                         }
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                       >
                         <Plus className="w-4 h-4" />
                         Ajouter un projet
@@ -1407,10 +1415,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       {cv.projects.map((proj, idx) => (
                         <div
                           key={idx}
-                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-slate-50/40"
+                          className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-[#F8FAFC]/60"
                         >
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-slate-500">
+                            <span className="text-xs font-bold text-[#64748B]">
                               Projet #{idx + 1}
                             </span>
                             <button
@@ -1463,7 +1471,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             />
                           </div>
                           <div className="flex items-center justify-between">
-                            <label className="text-[11px] font-semibold text-slate-600">
+                            <label className="text-[11px] font-semibold text-[#64748B]">
                               Description & impact
                             </label>
                             <button
@@ -1481,12 +1489,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   }
                                 )
                               }
-                              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#C9A24D]/22 transition-all duration-200 disabled:opacity-50"
                             >
                               {improvingKey === `proj-${idx}` ? (
                                 <Loader2 className="w-3 h-3 animate-spin" />
                               ) : (
-                                <Sparkles className="w-3 h-3" />
+                                <Sparkles className="w-3 h-3 text-[#9A7420]" />
                               )}
                               Améliorer avec l’IA
                             </button>
@@ -1500,7 +1508,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               next[idx] = { ...proj, description: e.target.value };
                               setCv({ ...cv, projects: next });
                             }}
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-slate-400"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs placeholder:text-[#64748B] focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
                         </div>
                       ))}
@@ -1512,7 +1520,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {/* STEP 9: CENTRES D'INTÉRÊT */}
               {stepIndex === 8 && (
                 <div className="space-y-3">
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-xs font-semibold text-[#0F172A]">
                     Centres d’intérêt (facultatif — séparés par des virgules)
                   </label>
                   <textarea
@@ -1528,7 +1536,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       })
                     }
                     placeholder="Ex : Bénévolat associatif, Lecture économique, Course à pied"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm placeholder:text-slate-400 focus:ring-2 focus:ring-blue-600 outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                   />
                 </div>
               )}
@@ -1537,7 +1545,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               {stepIndex === 9 && (
                 <div className="space-y-5">
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
                       Couleur principale
                     </h3>
                     <div className="flex flex-wrap gap-2">
@@ -1547,9 +1555,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           type="button"
                           onClick={() => setAccentColor(c.hex)}
                           title={c.name}
-                          className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center transition-transform ${
+                          className={`w-10 h-10 rounded-xl border-2 flex items-center justify-center transition-transform duration-200 ${
                             accentColor.toLowerCase() === c.hex.toLowerCase()
-                              ? 'border-slate-900 scale-105'
+                              ? 'border-[#0F172A] scale-105'
                               : 'border-white shadow-xs'
                           }`}
                           style={{ backgroundColor: c.hex }}
@@ -1570,7 +1578,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                   </div>
 
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
                       Police du CV
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1581,14 +1589,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             key={f.id}
                             type="button"
                             onClick={() => setCv({ ...cv, fontFamily: f.id })}
-                            className={`rounded-xl border p-3 text-left transition-colors min-h-[44px] ${
+                            className={`rounded-xl border p-3 text-left transition-all duration-200 min-h-[44px] ${
                               active
-                                ? 'border-blue-700 bg-blue-50/70'
+                                ? 'border-[#C9A24D] bg-[#C9A24D]/12 ring-1 ring-[#C9A24D]/40'
                                 : 'border-slate-200 hover:border-slate-300'
                             }`}
                           >
-                            <p className="text-xs font-bold text-slate-900">{f.label}</p>
-                            <p className="text-[11px] text-slate-500 mt-0.5">{f.hint}</p>
+                            <p className="text-xs font-bold text-[#0F172A]">{f.label}</p>
+                            <p className="text-[11px] text-[#64748B] mt-0.5">{f.hint}</p>
                           </button>
                         );
                       })}
@@ -1596,7 +1604,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                   </div>
 
                   <div>
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
                       Modèle de mise en page ({templates.length})
                     </h3>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[260px] overflow-y-auto pr-1">
@@ -1610,14 +1618,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               setTemplateId(tpl.id);
                               setAccentColor(tpl.accentColor);
                             }}
-                            className={`rounded-xl border p-2.5 text-left transition-colors ${
+                            className={`rounded-xl border p-2.5 text-left transition-all duration-200 ${
                               active
-                                ? 'border-blue-700 bg-blue-50/70'
+                                ? 'border-[#C9A24D] bg-[#C9A24D]/12 ring-1 ring-[#C9A24D]/40'
                                 : 'border-slate-200 hover:border-slate-300'
                             }`}
                           >
-                            <p className="text-xs font-bold text-slate-900 truncate">{tpl.name}</p>
-                            <p className="text-[11px] text-slate-500 truncate mt-0.5">{tpl.tag}</p>
+                            <p className="text-xs font-bold text-[#0F172A] truncate">{tpl.name}</p>
+                            <p className="text-[11px] text-[#64748B] truncate mt-0.5">{tpl.tag}</p>
                           </button>
                         );
                       })}
@@ -1645,7 +1653,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           type="button"
                           onClick={handleDownloadPdf}
                           disabled={exporting !== null}
-                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                         >
                           <Download className="w-4 h-4" />
                           Télécharger PDF
@@ -1654,7 +1662,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           type="button"
                           onClick={handleDownloadWord}
                           disabled={exporting !== null}
-                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-slate-800 min-h-[44px]"
+                          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                         >
                           <FileText className="w-4 h-4" />
                           Télécharger Word
@@ -1665,7 +1673,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                     <>
                       {/* Offer Picker */}
                       <div className="space-y-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
                           Choisissez votre formule de téléchargement
                         </h3>
                         <div className="space-y-2">
@@ -1680,28 +1688,28 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   setSelectedOfferId(offer.id);
                                   setShowPaymentBox(true);
                                 }}
-                                className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-colors min-h-[56px] ${
+                                className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-all duration-200 min-h-[56px] ${
                                   active
-                                    ? 'border-blue-700 bg-blue-50/70'
+                                    ? 'border-[#C9A24D] bg-[#C9A24D]/12 ring-1 ring-[#C9A24D]/40'
                                     : 'border-slate-200 hover:border-slate-300'
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                  <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
                                     {offer.title}
                                   </p>
                                   {offer.description && (
-                                    <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                                    <p className="text-[11px] text-[#64748B] truncate mt-0.5">
                                       {offer.description}
                                     </p>
                                   )}
                                 </div>
                                 <div className="text-right shrink-0">
-                                  <span className="block text-sm font-extrabold text-blue-700 font-mono-tabular">
+                                  <span className="block text-sm font-extrabold text-[#0F172A] font-mono-tabular">
                                     {disp.primaryText}
                                   </span>
                                   {disp.secondaryText && (
-                                    <span className="block text-[10px] text-slate-500 font-mono-tabular">
+                                    <span className="block text-[10px] text-[#64748B] font-mono-tabular">
                                       {disp.secondaryText}
                                     </span>
                                   )}
@@ -1716,7 +1724,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={handleUnlockRequestClick}
-                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800 transition-colors min-h-[48px]"
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[48px]"
                       >
                         <Lock className="w-4 h-4" />
                         <span>Télécharger : {priceDisplay.primaryText}</span>
@@ -1725,39 +1733,39 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       {/* Manual Payment Box: Comment payer */}
                       <div
                         ref={paymentBoxRef}
-                        className={`rounded-2xl border p-4 space-y-3 ${
+                        className={`rounded-2xl border p-4 space-y-3 transition-colors duration-200 ${
                           showPaymentBox
-                            ? 'border-blue-300 bg-blue-50/40'
-                            : 'border-slate-200 bg-slate-50/60'
+                            ? 'border-[#C9A24D] bg-[#C9A24D]/10'
+                            : 'border-slate-200 bg-[#F8FAFC]/80'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <h3 className="text-sm font-bold text-slate-900 font-display">
+                            <h3 className="text-sm font-bold text-[#0F172A] font-display">
                               Comment payer
                             </h3>
-                            <p className="text-xs text-slate-600 mt-0.5">
+                            <p className="text-xs text-[#64748B] mt-0.5">
                               Règlement hors application puis déblocage rapide par notre équipe.
                             </p>
                           </div>
                           <div className="text-right shrink-0">
-                            <span className="block text-sm font-extrabold text-blue-700 font-mono-tabular">
+                            <span className="block text-sm font-extrabold text-[#0F172A] font-mono-tabular">
                               {priceDisplay.primaryText}
                             </span>
                             {priceDisplay.secondaryText && (
-                              <span className="block text-[10px] text-slate-500 font-mono-tabular">
+                              <span className="block text-[10px] text-[#64748B] font-mono-tabular">
                                 {priceDisplay.secondaryText}
                               </span>
                             )}
                           </div>
                         </div>
 
-                        <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+                        <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-[#0F172A] whitespace-pre-line leading-relaxed">
                           {commerce.paymentMethodsText}
                         </div>
 
                         {commerce.paymentNote && (
-                          <p className="text-xs text-slate-600 leading-relaxed">
+                          <p className="text-xs text-[#64748B] leading-relaxed">
                             {commerce.paymentNote}
                           </p>
                         )}
@@ -1772,7 +1780,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 void handleSaveToAccount(true);
                               }
                             }}
-                            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[44px]"
+                            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                           >
                             <MessageCircle className="w-4 h-4 shrink-0" />
                             Envoyer la preuve sur WhatsApp
@@ -1783,7 +1791,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               type="button"
                               onClick={() => void handleSaveToAccount(true)}
                               disabled={saving}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 min-h-[44px]"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                             >
                               <Save className="w-4 h-4" />
                               {currentCvId ? 'CV enregistré' : 'Enregistrer pour déblocage'}
@@ -1792,7 +1800,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={onOpenAccount}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 min-h-[44px]"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                             >
                               Créer un compte (facultatif)
                             </button>
@@ -1807,20 +1815,20 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowAiSuite((v) => !v)}
-                      className="w-full flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-left hover:bg-slate-100 transition-colors min-h-[44px]"
+                      className="w-full flex items-center justify-between rounded-xl border border-slate-200 bg-[#F8FAFC] px-4 py-3 text-left hover:bg-slate-100/80 transition-colors duration-200 min-h-[44px]"
                     >
-                      <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-800">
-                        <Sparkles className="w-4 h-4 text-blue-700" />
+                      <span className="inline-flex items-center gap-2 text-xs font-bold text-[#0F172A]">
+                        <Sparkles className="w-4 h-4 text-[#9A7420]" />
                         Outils IA : Adapter à une offre, Score ATS & Entretien
                       </span>
-                      <span className="text-xs font-semibold text-blue-700">
+                      <span className="text-xs font-semibold text-[#8A661A]">
                         {showAiSuite ? 'Masquer' : 'Ouvrir'}
                       </span>
                     </button>
 
                     {showAiSuite && (
                       <div className="mt-3 space-y-4 rounded-xl border border-slate-200 p-3.5 bg-white">
-                        <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl">
+                        <div className="flex gap-1.5 bg-[#F8FAFC] border border-slate-200/80 p-1 rounded-xl">
                           {[
                             { id: 'adapt', label: 'Adapter à l’offre', icon: Sparkles },
                             { id: 'ats', label: 'Score ATS', icon: Award },
@@ -1832,10 +1840,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 key={s.id}
                                 type="button"
                                 onClick={() => setAiTab(s.id as AiSubTab)}
-                                className={`flex-1 flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                                className={`flex-1 flex items-center justify-center gap-1 py-2 text-xs font-semibold rounded-xl transition-all duration-200 ${
                                   aiTab === s.id
-                                    ? 'bg-white text-slate-900 shadow-xs'
-                                    : 'text-slate-600'
+                                    ? 'bg-[#0F172A] text-[#C9A24D] shadow-xs'
+                                    : 'text-[#64748B] hover:text-[#0F172A]'
                                 }`}
                               >
                                 <Icon className="w-3.5 h-3.5" />
@@ -1846,7 +1854,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         </div>
 
                         <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                          <label className="block text-xs font-semibold text-[#0F172A] mb-1">
                             Offre d’emploi ciblée (collez le texte de l’annonce)
                           </label>
                           <textarea
@@ -1854,7 +1862,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             value={jobOffer}
                             onChange={(e) => setJobOffer(e.target.value)}
                             placeholder="Collez ici la description du poste, les missions et les compétences demandées..."
-                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:ring-2 focus:ring-blue-600 outline-none"
+                            className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                           />
                         </div>
 
@@ -1870,7 +1878,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               type="button"
                               onClick={handleAdaptToOffer}
                               disabled={aiLoading}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
                             >
                               {aiLoading ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1881,15 +1889,15 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             </button>
 
                             {adaptSummary && (
-                              <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3 space-y-2 text-xs">
-                                <p className="font-semibold text-slate-900">{adaptSummary}</p>
+                              <div className="rounded-xl border border-[#C9A24D]/55 bg-[#C9A24D]/10 p-3 space-y-2 text-xs">
+                                <p className="font-semibold text-[#0F172A]">{adaptSummary}</p>
                                 {matchedKw.length > 0 && (
-                                  <p className="text-slate-700">
+                                  <p className="text-[#0F172A]">
                                     <strong>Mots-clés intégrés :</strong> {matchedKw.join(', ')}
                                   </p>
                                 )}
                                 {missingKw.length > 0 && (
-                                  <p className="text-slate-600">
+                                  <p className="text-[#64748B]">
                                     <strong>À envisager si applicable :</strong>{' '}
                                     {missingKw.join(', ')}
                                   </p>
@@ -1900,13 +1908,13 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             {coverLetter && (
                               <div className="space-y-1.5">
                                 <div className="flex items-center justify-between">
-                                  <label className="text-xs font-bold text-slate-800">
+                                  <label className="text-xs font-bold text-[#0F172A]">
                                     Lettre de motivation générée
                                   </label>
                                   <button
                                     type="button"
                                     onClick={() => navigator.clipboard.writeText(coverLetter)}
-                                    className="text-xs font-semibold text-blue-700 hover:underline"
+                                    className="text-xs font-semibold text-[#8A661A] hover:underline"
                                   >
                                     Copier le texte
                                   </button>
@@ -1915,7 +1923,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   rows={6}
                                   value={coverLetter}
                                   onChange={(e) => setCoverLetter(e.target.value)}
-                                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs leading-relaxed"
+                                  className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs leading-relaxed focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                                 />
                               </div>
                             )}
@@ -1928,7 +1936,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               type="button"
                               onClick={handleComputeAts}
                               disabled={aiLoading}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
                             >
                               {aiLoading ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1942,33 +1950,33 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               <div className="rounded-xl border border-slate-200 p-4 space-y-3">
                                 <div className="flex items-center justify-between">
                                   <div>
-                                    <p className="text-xs text-slate-500">Score global ATS</p>
-                                    <p className="text-2xl font-extrabold text-slate-900 font-mono-tabular">
+                                    <p className="text-xs text-[#64748B]">Score global ATS</p>
+                                    <p className="text-2xl font-extrabold text-[#0F172A] font-mono-tabular">
                                       {atsReport.overallScore} / 100
                                     </p>
                                   </div>
                                   <div className="grid grid-cols-3 gap-3 text-center">
                                     <div>
-                                      <p className="text-[10px] text-slate-500">Lisibilité</p>
-                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                      <p className="text-[10px] text-[#64748B]">Lisibilité</p>
+                                      <p className="text-sm font-bold text-[#0F172A] font-mono-tabular">
                                         {atsReport.readabilityScore}%
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] text-slate-500">Mots-clés</p>
-                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                      <p className="text-[10px] text-[#64748B]">Mots-clés</p>
+                                      <p className="text-sm font-bold text-[#0F172A] font-mono-tabular">
                                         {atsReport.keywordScore}%
                                       </p>
                                     </div>
                                     <div>
-                                      <p className="text-[10px] text-slate-500">Impact</p>
-                                      <p className="text-sm font-bold text-slate-900 font-mono-tabular">
+                                      <p className="text-[10px] text-[#64748B]">Impact</p>
+                                      <p className="text-sm font-bold text-[#0F172A] font-mono-tabular">
                                         {atsReport.impactScore}%
                                       </p>
                                     </div>
                                   </div>
                                 </div>
-                                <p className="text-xs font-medium text-slate-700">
+                                <p className="text-xs font-medium text-[#0F172A]">
                                   {atsReport.verdict}
                                 </p>
                                 {atsReport.checklist?.length > 0 && (
@@ -1980,7 +1988,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                             item.passed ? 'text-emerald-600' : 'text-amber-500'
                                           }`}
                                         />
-                                        <span className="text-slate-700">{item.label}</span>
+                                        <span className="text-[#0F172A]">{item.label}</span>
                                       </div>
                                     ))}
                                   </div>
@@ -1996,7 +2004,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               type="button"
                               onClick={handleGenerateInterview}
                               disabled={aiLoading}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 min-h-[44px]"
+                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
                             >
                               {aiLoading ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -2025,24 +2033,24 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                         }}
                                         className="w-full text-left"
                                       >
-                                        <span className="text-[11px] font-semibold text-blue-700">
+                                        <span className="text-[11px] font-semibold text-[#8A661A]">
                                           {q.category}
                                         </span>
-                                        <p className="text-xs font-bold text-slate-900 mt-0.5">
+                                        <p className="text-xs font-bold text-[#0F172A] mt-0.5">
                                           {q.question}
                                         </p>
                                       </button>
 
                                       {isOpen && (
                                         <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
-                                          <div className="rounded-lg bg-slate-50 p-2.5">
-                                            <p className="font-semibold text-slate-800">
+                                          <div className="rounded-xl bg-[#F8FAFC] p-2.5">
+                                            <p className="font-semibold text-[#0F172A]">
                                               Exemple de réponse :
                                             </p>
-                                            <p className="mt-1 text-slate-700 leading-relaxed">
+                                            <p className="mt-1 text-[#0F172A] leading-relaxed">
                                               {q.sampleAnswer}
                                             </p>
-                                            <p className="mt-1 text-[11px] text-blue-700 font-medium">
+                                            <p className="mt-1 text-[11px] text-[#8A661A] font-medium">
                                               Conseil : {q.tip}
                                             </p>
                                           </div>
@@ -2051,23 +2059,23 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                             value={practiceAnswer}
                                             onChange={(e) => setPracticeAnswer(e.target.value)}
                                             placeholder="Rédigez votre propre réponse..."
-                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs"
+                                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none"
                                           />
                                           <button
                                             type="button"
                                             disabled={aiLoading}
                                             onClick={() => handleSubmitPractice(q, key)}
-                                            className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                                            className="rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200"
                                           >
                                             Recevoir un retour IA
                                           </button>
                                           {fb && (
-                                            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1">
+                                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1">
                                               <p className="font-bold text-emerald-900 font-mono-tabular">
                                                 Note : {fb.score} / 10
                                               </p>
-                                              <p className="text-slate-800">{fb.feedback}</p>
-                                              <p className="text-slate-700">
+                                              <p className="text-[#0F172A]">{fb.feedback}</p>
+                                              <p className="text-[#64748B]">
                                                 <strong>Version améliorée :</strong>{' '}
                                                 {fb.improvedAnswer}
                                               </p>
@@ -2090,12 +2098,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
             </div>
 
             {/* Step Footer Navigation */}
-            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-slate-50/60 flex items-center justify-between gap-2">
+            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-100 bg-[#F8FAFC]/80 flex items-center justify-between gap-2">
               <button
                 type="button"
                 disabled={stepIndex === 0}
                 onClick={() => goToStep(stepIndex - 1)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40 min-h-[44px]"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shadow-2xs active:scale-[0.98] transition-all duration-200 disabled:opacity-40 min-h-[44px]"
               >
                 <ChevronLeft className="w-4 h-4" />
                 Précédent
@@ -2104,9 +2112,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setPreviewModalOpen(true)}
-                className="lg:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-semibold text-blue-800 min-h-[44px]"
+                className="lg:hidden inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/12 px-3.5 py-2.5 text-xs font-semibold text-[#0F172A] active:scale-[0.98] transition-all duration-200 min-h-[44px]"
               >
-                <Eye className="w-4 h-4" />
+                <Eye className="w-4 h-4 text-[#9A7420]" />
                 Aperçu
               </button>
 
@@ -2114,7 +2122,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => goToStep(stepIndex + 1)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                 >
                   Suivant
                   <ChevronRight className="w-4 h-4" />
@@ -2123,7 +2131,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={isUnlocked ? handleDownloadPdf : handleUnlockRequestClick}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-800 min-h-[44px]"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                 >
                   <Download className="w-4 h-4" />
                   {isUnlocked ? 'Télécharger PDF' : `Télécharger : ${priceDisplay.primaryText}`}
@@ -2140,10 +2148,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
           }`}
         >
           <div className="flex items-center justify-between px-1">
-            <p className="text-xs font-semibold text-slate-600">
-              Modèle : <span className="text-slate-900">{activeTemplate.name}</span>
+            <p className="text-xs font-semibold text-[#64748B]">
+              Modèle : <span className="text-[#0F172A]">{activeTemplate.name}</span>
             </p>
-            <p className="text-xs font-medium text-slate-500">
+            <p className="text-xs font-medium text-[#64748B]">
               {isUnlocked ? 'Débloqué · Sans filigrane' : 'Aperçu avec filigrane Elite CV'}
             </p>
           </div>
@@ -2161,14 +2169,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
       {/* FULL PREVIEW MODAL ("Voir l'aperçu" at any time) */}
       {previewModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-3 sm:p-5">
-          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/75 backdrop-blur-xs p-3 sm:p-5">
+          <div className="w-full max-w-3xl max-h-[92vh] flex flex-col rounded-2xl bg-white border border-slate-200/90 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-white">
               <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 font-display">
+                <h2 className="text-sm sm:text-base font-bold text-[#0F172A] font-display">
                   Aperçu de votre CV — {activeTemplate.name}
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-[#64748B]">
                   {isUnlocked ? 'Débloqué · Sans filigrane' : 'Aperçu protégé avec filigrane Elite CV'}
                 </p>
               </div>
@@ -2180,7 +2188,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       setPreviewModalOpen(false);
                       void handleUnlockRequestClick();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 min-h-[40px]"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                   >
                     <Lock className="w-3.5 h-3.5" />
                     Télécharger : {priceDisplay.primaryText}
@@ -2189,14 +2197,14 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewModalOpen(false)}
-                  className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 min-w-[40px] min-h-[40px] flex items-center justify-center"
+                  className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto bg-slate-100 p-3 sm:p-6">
+            <div className="flex-1 overflow-y-auto bg-[#F8FAFC] p-3 sm:p-6">
               <div className="max-w-[680px] mx-auto">
                 <CvRenderer
                   cv={cv}

@@ -119,19 +119,19 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 p-6">
-        <Loader2 className="w-8 h-8 text-blue-700 animate-spin" />
-        <p className="mt-3 text-sm font-medium text-slate-600">Chargement de votre CV...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8FAFC] p-6">
+        <Loader2 className="w-8 h-8 text-[#9A7420] animate-spin" />
+        <p className="mt-3 text-sm font-medium text-[#64748B]">Chargement de votre CV...</p>
       </div>
     );
   }
 
   if (notFound || !linkDoc) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
-        <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200 p-6 text-center shadow-sm">
-          <h1 className="text-lg font-bold text-slate-900 font-display">Lien privé introuvable</h1>
-          <p className="mt-2 text-sm text-slate-600">
+      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] p-6">
+        <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200/90 p-6 text-center shadow-lg">
+          <h1 className="text-lg font-bold text-[#0F172A] font-display">Lien privé introuvable</h1>
+          <p className="mt-2 text-sm text-[#64748B]">
             Ce lien n’existe pas ou a été supprimé. Vérifiez l’adresse envoyée par votre conseiller.
           </p>
         </div>
@@ -287,16 +287,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-12">
+    <div className="min-h-screen bg-[#F8FAFC] pb-12">
       {/* Focused Private Client Header */}
-      <header className="bg-white border-b border-slate-200 px-4 py-3">
+      <header className="bg-white border-b border-slate-200/90 shadow-[0_1px_12px_rgba(15,23,42,0.04)] px-4 py-3">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div>
-            <span className="text-lg font-extrabold tracking-tight text-slate-900 font-display">
+            <span className="text-lg font-bold tracking-tight text-[#0F172A] font-display">
               Elite CV
             </span>
-            <p className="text-xs text-slate-500">
-              Espace privé de <strong className="text-slate-800">{linkDoc.clientName}</strong>
+            <p className="text-xs text-[#64748B]">
+              Espace privé de <strong className="text-[#0F172A]">{linkDoc.clientName}</strong>
             </p>
           </div>
 
@@ -307,9 +307,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   type="button"
                   onClick={handleSaveToMyAccount}
                   disabled={savingDesign}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
                 >
-                  <UserPlus className="w-4 h-4 text-blue-700" />
+                  <UserPlus className="w-4 h-4 text-[#9A7420]" />
                   <span>{user ? 'Sauvegarder sur mon compte' : 'Créer un compte pour revenir'}</span>
                 </button>
               </>
@@ -317,9 +317,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
               <button
                 type="button"
                 onClick={() => setRefreshTick((n) => n + 1)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className="w-3.5 h-3.5 text-[#9A7420]" />
                 Actualiser le statut
               </button>
             )}
@@ -330,18 +330,18 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
       <div className="max-w-6xl mx-auto px-4 pt-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Status / Controls Panel */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+          <div className="rounded-2xl bg-white border border-slate-200/90 p-5 space-y-4 shadow-sm">
             {!isUnlocked ? (
               <>
                 <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
-                    <Lock className="w-5 h-5 text-amber-700" />
+                  <div className="w-10 h-10 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/45 flex items-center justify-center shrink-0">
+                    <Lock className="w-5 h-5 text-[#9A7420]" />
                   </div>
                   <div>
-                    <h1 className="text-base font-bold text-slate-900 font-display">
+                    <h1 className="text-base font-bold text-[#0F172A] font-display">
                       Aperçu prêt — En attente de déverrouillage
                     </h1>
-                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+                    <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
                       Votre CV « {linkDoc.title} » est prêt. Effectuez le règlement directement
                       auprès de votre conseiller ({linkDoc.priceLabel || 'selon offre convenue'}).
                       Dès validation, ce même lien se déverrouillera automatiquement pour le
@@ -356,7 +356,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       type="button"
                       onClick={handleDownloadPdf}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-blue-800 shadow-xs transition-colors min-h-[46px] whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[46px] whitespace-nowrap"
                     >
                       {exporting === 'pdf' ? (
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -369,7 +369,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       type="button"
                       onClick={handleDownloadWord}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-slate-800 shadow-xs transition-colors min-h-[46px] whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[46px] whitespace-nowrap"
                     >
                       {exporting === 'word' ? (
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -380,16 +380,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     </button>
                   </div>
                   {lockedNotice && (
-                    <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 leading-relaxed">
+                    <p className="text-xs font-medium text-[#0F172A] bg-[#C9A24D]/14 border border-[#C9A24D]/45 rounded-xl p-2.5 leading-relaxed">
                       {lockedNotice}
                     </p>
                   )}
                 </div>
 
                 {linkDoc.offerLabel && (
-                  <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-600">{linkDoc.offerLabel}</span>
-                    <span className="font-bold text-blue-700 font-mono-tabular">
+                  <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex items-center justify-between text-xs">
+                    <span className="font-medium text-[#64748B]">{linkDoc.offerLabel}</span>
+                    <span className="font-bold text-[#0F172A] font-mono-tabular">
                       {linkDoc.priceLabel}
                     </span>
                   </div>
@@ -397,14 +397,14 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
                 <div
                   ref={paymentBoxRef}
-                  className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-2.5"
+                  className="rounded-xl border border-[#C9A24D]/55 bg-[#C9A24D]/8 p-3.5 space-y-2.5"
                 >
-                  <p className="text-xs font-bold text-slate-900">Comment payer</p>
-                  <div className="rounded-lg bg-white border border-slate-200 p-2.5 text-xs text-slate-800 whitespace-pre-line leading-relaxed">
+                  <p className="text-xs font-bold text-[#0F172A]">Comment payer</p>
+                  <div className="rounded-xl bg-white border border-slate-200 p-2.5 text-xs text-[#0F172A] whitespace-pre-line leading-relaxed">
                     {commerce.paymentMethodsText}
                   </div>
                   {commerce.paymentNote && (
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                    <p className="text-[11px] text-[#64748B] leading-relaxed">
                       {commerce.paymentNote}
                     </p>
                   )}
@@ -415,7 +415,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors min-h-[44px]"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                   >
                     <MessageCircle className="w-4 h-4" />
                     Envoyer la preuve sur WhatsApp
@@ -428,23 +428,23 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   <span className="text-xs font-semibold text-emerald-700">
                     CV déverrouillé · Sans filigrane
                   </span>
-                  <h1 className="mt-0.5 text-lg font-bold text-slate-900 font-display">
+                  <h1 className="mt-0.5 text-lg font-bold text-[#0F172A] font-display">
                     {linkDoc.title}
                   </h1>
-                  <p className="mt-1 text-xs text-slate-600">
+                  <p className="mt-1 text-xs text-[#64748B]">
                     Téléchargez vos fichiers finaux ou personnalisez les couleurs et le design.
                   </p>
                 </div>
 
                 {/* Primary PDF & Word Download Buttons */}
                 <div className="space-y-2 pt-2 border-t border-slate-100">
-                  <p className="text-xs font-bold text-slate-800">Fichiers prêts à télécharger :</p>
+                  <p className="text-xs font-bold text-[#0F172A]">Fichiers prêts à télécharger :</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
                       type="button"
                       onClick={handleDownloadPdf}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-blue-800 shadow-xs transition-colors min-h-[46px] whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[46px] whitespace-nowrap"
                     >
                       {exporting === 'pdf' ? (
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -457,7 +457,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       type="button"
                       onClick={handleDownloadWord}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-xs sm:text-sm font-bold text-white hover:bg-slate-800 shadow-xs transition-colors min-h-[46px] whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[46px] whitespace-nowrap"
                     >
                       {exporting === 'word' ? (
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -471,7 +471,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
                 {/* Customized Export Buttons */}
                 <div className="space-y-2 pt-2 border-t border-slate-100">
-                  <p className="text-xs font-bold text-slate-800">
+                  <p className="text-xs font-bold text-[#0F172A]">
                     Exporter avec votre aperçu / couleur actuelle :
                   </p>
                   <div className="grid grid-cols-2 gap-2">
@@ -479,12 +479,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       type="button"
                       onClick={handleDownloadCustomizedPdf}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-700 text-blue-700 bg-blue-50/50 px-3 py-2.5 text-xs font-semibold hover:bg-blue-50 min-h-[42px]"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#C9A24D] text-[#0F172A] bg-[#C9A24D]/14 px-3 py-2.5 text-xs font-semibold hover:bg-[#C9A24D]/24 active:scale-[0.98] transition-all duration-200 min-h-[42px]"
                     >
                       {exporting === 'pdf' ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
-                        <Download className="w-4 h-4" />
+                        <Download className="w-4 h-4 text-[#9A7420]" />
                       )}
                       PDF personnalisé
                     </button>
@@ -492,7 +492,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       type="button"
                       onClick={handleDownloadCustomizedWord}
                       disabled={exporting !== null}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 text-slate-800 bg-white px-3 py-2.5 text-xs font-semibold hover:bg-slate-50 min-h-[42px]"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 text-[#0F172A] bg-white px-3 py-2.5 text-xs font-semibold hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200 min-h-[42px]"
                     >
                       {exporting === 'word' ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -507,8 +507,8 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                 {/* Color & Design Customization after unlock */}
                 <div className="space-y-3 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                      <Palette className="w-4 h-4 text-blue-700" />
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0F172A]">
+                      <Palette className="w-4 h-4 text-[#9A7420]" />
                       Modifier les couleurs et le design
                     </span>
                     {savedNotice && <span className="text-[11px] text-emerald-700">{savedNotice}</span>}
@@ -520,9 +520,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                         key={c.hex}
                         type="button"
                         onClick={() => handleUpdateAppearance(linkDoc.templateId, c.hex)}
-                        className={`w-8 h-8 rounded-lg border-2 flex items-center justify-center ${
+                        className={`w-8 h-8 rounded-xl border-2 flex items-center justify-center transition-transform duration-200 ${
                           linkDoc.accentColor.toLowerCase() === c.hex.toLowerCase()
-                            ? 'border-slate-900'
+                            ? 'border-[#0F172A] scale-105'
                             : 'border-white shadow-xs'
                         }`}
                         style={{ backgroundColor: c.hex }}
@@ -538,7 +538,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   <select
                     value={linkDoc.templateId}
                     onChange={(e) => handleUpdateAppearance(e.target.value, linkDoc.accentColor)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#0F172A] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
                   >
                     {templates.map((tpl) => (
                       <option key={tpl.id} value={tpl.id}>

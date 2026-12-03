@@ -47,7 +47,7 @@ export const TemplatePreviewThumb: React.FC<Props> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-full bg-white border border-slate-200 rounded-xl overflow-hidden shadow-md pointer-events-none select-none"
+      className="relative w-full bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-[0_12px_30px_-10px_rgba(15,23,42,0.14)] pointer-events-none select-none"
       style={{ aspectRatio: '794 / 1123' }}
     >
       <div

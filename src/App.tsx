@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
   Menu,
   Search,
   Shield,
@@ -31,6 +32,7 @@ import {
   ShareAppModal,
 } from './components/Modals';
 import { PrivateLinkView } from './components/PrivateLinkView';
+import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import {
   BUILTIN_TEMPLATES,
   DEFAULT_COMMERCE_SETTINGS,
@@ -39,7 +41,9 @@ import {
   EMPTY_CV_DATA,
 } from './data/templates';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
+import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
+import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
 import { sanitizeCvForFirestore } from './lib/exportCv';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
@@ -62,16 +66,61 @@ function getInitialRoute(): { privateToken: string | null; isAdminRoute: boolean
   };
 }
 
+const RESUME_AFTER_UPDATE_KEY = 'elite_cv_resume_after_update_v1';
+
+interface RestoredWorkspaceDraft {
+  cv: CvData;
+  templateId: string;
+  accentColor?: string;
+  stepIndex: number;
+  savedId: string | null;
+  unlocked: boolean;
+  coverLetter: string;
+}
+
+function consumeRestoredWorkspaceSession(): RestoredWorkspaceDraft | null {
+  try {
+    const resumeRaw = sessionStorage.getItem(RESUME_AFTER_UPDATE_KEY);
+    if (!resumeRaw) return null;
+    sessionStorage.removeItem(RESUME_AFTER_UPDATE_KEY);
+    const meta = JSON.parse(resumeRaw) as {
+      savedId?: string | null;
+      unlocked?: boolean;
+      coverLetter?: string;
+    };
+    const draftRaw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!draftRaw) return null;
+    const draft = JSON.parse(draftRaw) as {
+      cv?: CvData;
+      templateId?: string;
+      accentColor?: string;
+      stepIndex?: number;
+    };
+    if (!draft?.cv) return null;
+    return {
+      cv: draft.cv,
+      templateId: draft.templateId || BUILTIN_TEMPLATES[0].id,
+      accentColor: draft.accentColor,
+      stepIndex: typeof draft.stepIndex === 'number' ? draft.stepIndex : 0,
+      savedId: meta.savedId || null,
+      unlocked: Boolean(meta.unlocked),
+      coverLetter: meta.coverLetter || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const initialRoute = useMemo(() => getInitialRoute(), []);
+  const restoredSession = useMemo(() => consumeRestoredWorkspaceSession(), []);
   const [privateToken] = useState<string | null>(initialRoute.privateToken);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(initialRoute.isAdminRoute);
 
   const [user, setUser] = useState<User | null>(null);
   const [authRedirectError, setAuthRedirectError] = useState<string>('');
-  const [publicAppUrl, setPublicAppUrl] = useState<string>(() =>
-    window.location.origin.replace('ais-dev-', 'ais-pre-')
-  );
+  const [publicAppUrl, setPublicAppUrl] = useState<string>('');
+  const [shareCopied, setShareCopied] = useState(false);
 
   const [homeSettings, setHomeSettings] = useState<HomeSettings>(DEFAULT_HOME_SETTINGS);
   const [commerceSettings, setCommerceSettings] = useState<CommerceSettings>(
@@ -82,14 +131,30 @@ export default function App() {
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(BUILTIN_TEMPLATES[0].id);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
+    restoredSession?.templateId || BUILTIN_TEMPLATES[0].id
+  );
 
   // Active client CV workspace state
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [workspaceCvData, setWorkspaceCvData] = useState<CvData>(EMPTY_CV_DATA);
-  const [workspaceSavedId, setWorkspaceSavedId] = useState<string | null>(null);
-  const [workspaceUnlocked, setWorkspaceUnlocked] = useState(false);
-  const [workspaceCoverLetter, setWorkspaceCoverLetter] = useState('');
+  const [workspaceOpen, setWorkspaceOpen] = useState(Boolean(restoredSession));
+  const [workspaceCvData, setWorkspaceCvData] = useState<CvData>(
+    restoredSession?.cv || EMPTY_CV_DATA
+  );
+  const [workspaceSavedId, setWorkspaceSavedId] = useState<string | null>(
+    restoredSession?.savedId || null
+  );
+  const [workspaceUnlocked, setWorkspaceUnlocked] = useState(
+    Boolean(restoredSession?.unlocked)
+  );
+  const [workspaceCoverLetter, setWorkspaceCoverLetter] = useState(
+    restoredSession?.coverLetter || ''
+  );
+  const [workspaceAccentColor, setWorkspaceAccentColor] = useState<string | undefined>(
+    restoredSession?.accentColor
+  );
+  const [workspaceStepIndex, setWorkspaceStepIndex] = useState<number>(
+    restoredSession?.stepIndex || 0
+  );
 
   // Modals & Menu
   const [menuOpen, setMenuOpen] = useState(false);
@@ -101,6 +166,7 @@ export default function App() {
   const [installOpen, setInstallOpen] = useState(false);
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { updateAvailable, isUpdating, applyUpdate } = usePWAUpdate();
   const isOnline = useOnlineStatus();
 
   // Merge built-in templates with Firestore overrides / custom templates
@@ -309,6 +375,8 @@ export default function App() {
     setWorkspaceSavedId(null);
     setWorkspaceUnlocked(false);
     setWorkspaceCoverLetter('');
+    setWorkspaceAccentColor(undefined);
+    setWorkspaceStepIndex(0);
     setWorkspaceOpen(true);
   };
 
@@ -317,6 +385,8 @@ export default function App() {
     setWorkspaceSavedId(null);
     setWorkspaceUnlocked(false);
     setWorkspaceCoverLetter('');
+    setWorkspaceAccentColor(undefined);
+    setWorkspaceStepIndex(0);
     setWorkspaceOpen(true);
   };
 
@@ -326,13 +396,64 @@ export default function App() {
     setWorkspaceSavedId(cvDoc.id);
     setWorkspaceUnlocked(cvDoc.status === 'unlocked');
     setWorkspaceCoverLetter(cvDoc.coverLetter || '');
+    setWorkspaceAccentColor(cvDoc.accentColor);
+    setWorkspaceStepIndex(0);
     setWorkspaceOpen(true);
   };
 
-  const effectivePublicUrl = (homeSettings.publicAppUrl || publicAppUrl)
-    .trim()
-    .replace(/\/+$/, '')
-    .replace('ais-dev-', 'ais-pre-');
+  const effectivePublicUrl = resolvePublicAppUrl({
+    adminConfiguredUrl: homeSettings.publicAppUrl,
+    serverPublicUrl: publicAppUrl,
+  });
+
+  const shareHomeUrl = PUBLIC_APP_URL;
+
+  const triggerShareFeedback = () => {
+    setShareCopied(true);
+    window.setTimeout(() => {
+      setShareCopied(false);
+    }, 2800);
+  };
+
+  const handleShareApp = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Elite CV',
+          text: 'Créez, importez et téléchargez votre CV professionnel en français avec Elite CV :',
+          url: shareHomeUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Fallback to clipboard copy if native share is blocked or unavailable in context
+      }
+    }
+
+    const copied = await copyTextToClipboard(shareHomeUrl);
+    if (copied) {
+      triggerShareFeedback();
+    } else {
+      setShareOpen(true);
+    }
+  };
+
+  const handleApplyPwaUpdate = () => {
+    void applyUpdate(() => {
+      if (workspaceOpen) {
+        sessionStorage.setItem(
+          RESUME_AFTER_UPDATE_KEY,
+          JSON.stringify({
+            savedId: workspaceSavedId,
+            unlocked: workspaceUnlocked,
+            coverLetter: workspaceCoverLetter,
+          })
+        );
+      }
+    });
+  };
 
   // 1. PRIVATE LINK DIRECT ROUTE (?cv=token)
   if (privateToken) {
@@ -354,6 +475,11 @@ export default function App() {
           onOpenSavedCv={handleOpenSavedCv}
           onDeleteSavedCv={handleDeleteSavedCv}
         />
+        <PwaUpdateBanner
+          visible={updateAvailable}
+          isUpdating={isUpdating}
+          onUpdate={handleApplyPwaUpdate}
+        />
       </ErrorBoundary>
     );
   }
@@ -374,6 +500,11 @@ export default function App() {
             setIsAdminRoute(false);
           }}
         />
+        <PwaUpdateBanner
+          visible={updateAvailable}
+          isUpdating={isUpdating}
+          onUpdate={handleApplyPwaUpdate}
+        />
       </ErrorBoundary>
     );
   }
@@ -383,17 +514,17 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div className="min-h-screen bg-slate-50 text-slate-900 overflow-x-clip">
+      <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] overflow-x-clip">
         {/* TOP HEADER (Logo, Search, Account, Menu + always-visible nav bar) */}
-        <header className="bg-white border-b border-slate-200">
+        <header className="bg-white border-b border-slate-200/85 shadow-[0_1px_12px_rgba(15,23,42,0.04)]">
           <div className="max-w-[1200px] mx-auto px-4 pt-2.5 pb-2 flex items-center justify-between gap-3">
             {/* Logo */}
             <button
               type="button"
               onClick={() => setWorkspaceOpen(false)}
-              className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 font-display flex items-center gap-2"
+              className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 font-display flex items-center gap-2.5 transition-opacity duration-200 hover:opacity-90"
             >
-              <span className="w-7 h-7 rounded-lg bg-blue-700 text-white text-xs font-extrabold flex items-center justify-center">
+              <span className="w-8 h-8 rounded-xl bg-[#0F172A] border border-[#C9A24D]/50 text-[#C9A24D] text-xs font-bold flex items-center justify-center shadow-xs">
                 EC
               </span>
               <span>Elite CV</span>
@@ -401,7 +532,7 @@ export default function App() {
 
             {/* Search */}
             <div className="flex-1 min-w-0 max-w-md relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchQuery}
@@ -410,7 +541,7 @@ export default function App() {
                   if (workspaceOpen) setWorkspaceOpen(false);
                 }}
                 placeholder="Rechercher un modèle (ATS, photo...)"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] pl-9 pr-3 py-2 text-xs sm:text-sm text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:outline-none focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200"
               />
             </div>
 
@@ -419,9 +550,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAccountOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
               >
-                <UserIcon className="w-4 h-4 text-blue-700" />
+                <UserIcon className="w-4 h-4 text-[#C9A24D]" />
                 <span className="hidden sm:inline">{user ? 'Mon compte' : 'Compte'}</span>
               </button>
 
@@ -429,7 +560,7 @@ export default function App() {
                 type="button"
                 onClick={() => setMenuOpen(true)}
                 aria-label="Menu"
-                className="inline-flex items-center justify-center rounded-xl border border-slate-200 p-2 text-slate-700 hover:bg-slate-50 min-w-[40px] min-h-[40px]"
+                className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-w-[40px] min-h-[40px]"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -437,12 +568,14 @@ export default function App() {
           </div>
 
           {/* Always-visible links bar: Modèles, Tarifs, Importer mon CV, Aide */}
-          <nav className="max-w-[1200px] mx-auto px-4 pb-2 flex items-center gap-5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-1.5 text-xs font-semibold text-slate-600">
+          <nav className="max-w-[1200px] mx-auto px-4 pb-2 flex items-center gap-5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-1.5 text-xs font-semibold text-[#64748B]">
             <button
               type="button"
               onClick={() => setWorkspaceOpen(false)}
-              className={`whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors ${
-                !workspaceOpen ? 'text-blue-700' : ''
+              className={`whitespace-nowrap shrink-0 py-0.5 border-b-2 transition-all duration-200 ${
+                !workspaceOpen
+                  ? 'text-[#0F172A] border-[#C9A24D]'
+                  : 'border-transparent hover:text-[#0F172A]'
               }`}
             >
               Modèles
@@ -450,21 +583,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => setPricingOpen(true)}
-              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+              className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
             >
               Tarifs
             </button>
             <button
               type="button"
               onClick={() => setImportOpen(true)}
-              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+              className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
             >
               Importer mon CV
             </button>
             <button
               type="button"
               onClick={() => setHelpOpen(true)}
-              className="whitespace-nowrap shrink-0 hover:text-blue-700 transition-colors"
+              className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
             >
               Aide
             </button>
@@ -483,6 +616,8 @@ export default function App() {
             savedCvId={workspaceSavedId}
             initialUnlocked={workspaceUnlocked}
             initialCoverLetter={workspaceCoverLetter}
+            initialAccentColor={workspaceAccentColor}
+            initialStepIndex={workspaceStepIndex}
             onBackHome={() => setWorkspaceOpen(false)}
             onOpenImport={() => setImportOpen(true)}
             onOpenAccount={() => setAccountOpen(true)}
@@ -501,9 +636,12 @@ export default function App() {
             onOpenPricing={() => setPricingOpen(true)}
             onOpenImport={() => setImportOpen(true)}
             onOpenHelp={() => setHelpOpen(true)}
-            onOpenShare={() => setShareOpen(true)}
+            onOpenShare={() => {
+              void handleShareApp();
+            }}
+            shareCopied={shareCopied}
             onOpenInstall={() => {
-              if (isInstallable) {
+              if (isInstallable || window.__pwaInstallPrompt) {
                 void install();
               } else {
                 setInstallOpen(true);
@@ -515,28 +653,35 @@ export default function App() {
 
         {/* MENU DRAWER */}
         {menuOpen && (
-          <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs">
-            <div className="w-72 bg-white h-full p-5 flex flex-col justify-between shadow-xl">
+          <div className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/60 backdrop-blur-xs">
+            <div className="w-72 sm:w-80 bg-white border-l border-slate-200 h-full p-5 flex flex-col justify-between shadow-2xl">
               <div>
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <span className="font-bold text-slate-900 font-display">Menu Elite CV</span>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+                  <div className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-lg bg-[#0F172A] text-[#C9A24D] text-[10px] font-bold flex items-center justify-center font-display">
+                      EC
+                    </span>
+                    <span className="font-bold text-[#0F172A] font-display text-base">
+                      Menu Elite CV
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setMenuOpen(false)}
-                    className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+                    className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200"
                   >
                     <X className="w-5 h-5" />
                   </button>
                 </div>
 
-                <div className="mt-4 space-y-1.5 text-sm font-semibold text-slate-700">
+                <div className="mt-4 space-y-1.5 text-sm font-medium text-[#0F172A]">
                   <button
                     type="button"
                     onClick={() => {
                       setWorkspaceOpen(false);
                       setMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Modèles de CV ({allTemplates.length})
                   </button>
@@ -546,7 +691,7 @@ export default function App() {
                       setImportOpen(true);
                       setMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Importer mon CV
                   </button>
@@ -556,7 +701,7 @@ export default function App() {
                       setPricingOpen(true);
                       setMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Tarifs & Offres
                   </button>
@@ -566,17 +711,17 @@ export default function App() {
                       setAccountOpen(true);
                       setMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     {user ? 'Mon compte & Mes CV' : 'Connexion client'}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setShareOpen(true);
                       setMenuOpen(false);
+                      void handleShareApp();
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Partager l’application
                   </button>
@@ -585,13 +730,13 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setMenuOpen(false);
-                        if (isInstallable) {
+                        if (isInstallable || window.__pwaInstallPrompt) {
                           void install();
                         } else {
                           setInstallOpen(true);
                         }
                       }}
-                      className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50 text-blue-700"
+                      className="w-full text-left px-3.5 py-2.5 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/40 text-[#0F172A] font-semibold hover:bg-[#C9A24D]/25 active:scale-[0.98] transition-all duration-200"
                     >
                       Installer l’application
                     </button>
@@ -602,7 +747,7 @@ export default function App() {
                       setHelpOpen(true);
                       setMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50"
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Aide
                   </button>
@@ -618,7 +763,7 @@ export default function App() {
                     window.location.hash = '#/admin';
                     setIsAdminRoute(true);
                   }}
-                  className="w-full inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-50"
+                  className="w-full inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200"
                 >
                   <Shield className="w-3.5 h-3.5" />
                   Connexion Administration
@@ -661,7 +806,7 @@ export default function App() {
 
         <ShareAppModal
           open={shareOpen}
-          publicUrl={effectivePublicUrl}
+          publicUrl={shareHomeUrl}
           onClose={() => setShareOpen(false)}
         />
 
@@ -673,9 +818,28 @@ export default function App() {
           onClose={() => setInstallOpen(false)}
         />
 
+        {/* SHARE COPIED TOAST */}
+        {shareCopied && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 inline-flex items-center gap-2 rounded-xl bg-[#0F172A] border border-[#C9A24D]/60 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-xl"
+          >
+            <Check className="w-4 h-4 shrink-0 text-[#C9A24D]" />
+            Lien copié
+          </div>
+        )}
+
+        {/* PWA UPDATE BANNER */}
+        <PwaUpdateBanner
+          visible={updateAvailable}
+          isUpdating={isUpdating}
+          onUpdate={handleApplyPwaUpdate}
+        />
+
         {/* OFFLINE BANNER */}
         {!isOnline && (
-          <div className="fixed top-3 right-3 z-50 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-md">
+          <div className="fixed top-3 right-3 z-50 rounded-xl bg-[#1E293B] border border-[#C9A24D]/50 px-3 py-1.5 text-xs font-semibold text-white shadow-md">
             Mode hors ligne — Données en cache
           </div>
         )}

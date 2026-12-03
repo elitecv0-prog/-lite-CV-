@@ -19,6 +19,7 @@ import {
   signInWithGoogleSmart,
   translateAuthErrorFr,
 } from '../lib/auth';
+import { APP_VERSION } from '../lib/appVersion';
 import { fileToBase64 } from '../lib/exportCv';
 import { getOfferPriceDisplay } from '../lib/pricing';
 import { CommerceSettings, CvData, HomeSettings, OfferItem, UserCvDoc } from '../types/cv';
@@ -35,55 +36,59 @@ export const PricingModal: React.FC<{
   const activeOffers = offers.filter((o) => o.active);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 font-display">Tarifs & Offres</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
+              Tarifs & Offres
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
               Aperçu gratuit avec filigrane · Paiement uniquement au téléchargement.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
           {activeOffers.map((offer) => {
             const priceDisplay = getOfferPriceDisplay(offer.priceAmount, commerce);
             return (
               <div
                 key={offer.id}
-                className="rounded-xl border border-slate-200 p-4 flex flex-col justify-between bg-slate-50/50"
+                className="rounded-xl border border-slate-200/90 hover:border-[#C9A24D]/70 p-5 flex flex-col justify-between bg-[#F8FAFC]/80 shadow-xs transition-all duration-200"
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <h3 className="text-base font-bold text-slate-900 font-display">{offer.title}</h3>
+                    <h3 className="text-base font-bold text-[#0F172A] font-display">
+                      {offer.title}
+                    </h3>
                     <div className="text-right shrink-0">
-                      <span className="block text-base sm:text-lg font-extrabold text-blue-700 font-mono-tabular">
+                      <span className="block text-base sm:text-lg font-extrabold text-[#0F172A] font-mono-tabular">
                         {priceDisplay.primaryText}
                       </span>
                       {priceDisplay.secondaryText && (
-                        <span className="block text-[11px] text-slate-500 font-mono-tabular">
+                        <span className="block text-[11px] text-[#64748B] font-mono-tabular">
                           {priceDisplay.secondaryText}
                         </span>
                       )}
                     </div>
                   </div>
                   {offer.description && (
-                    <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                    <p className="mt-2 text-xs text-[#64748B] leading-relaxed">
                       {offer.description}
                     </p>
                   )}
-                  <ul className="mt-3 space-y-1.5">
+                  <ul className="mt-3.5 space-y-2">
                     {offer.features.map((f, i) => (
-                      <li key={i} className="flex items-start gap-2 text-xs text-slate-700">
-                        <Check className="w-3.5 h-3.5 text-blue-700 shrink-0 mt-0.5" />
+                      <li key={i} className="flex items-start gap-2 text-xs text-[#0F172A]">
+                        <Check className="w-3.5 h-3.5 text-[#9A7420] shrink-0 mt-0.5" />
                         <span>{f}</span>
                       </li>
                     ))}
@@ -95,7 +100,7 @@ export const PricingModal: React.FC<{
                     onChooseOffer(offer);
                     onClose();
                   }}
-                  className="mt-4 w-full rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 transition-colors min-h-[44px]"
+                  className="mt-5 w-full rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                 >
                   Choisir cette offre
                 </button>
@@ -116,27 +121,30 @@ export const HelpModal: React.FC<{
 }> = ({ open, settings, onClose }) => {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h2 className="text-lg font-bold text-slate-900 font-display">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+          <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
             {settings.helpTitle || 'Aide Elite CV'}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="mt-4 space-y-2.5 text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+        <div className="mt-4 space-y-2.5 text-sm text-[#0F172A] leading-relaxed whitespace-pre-line">
           {settings.helpContent}
         </div>
+        <p className="mt-4 text-xs font-medium text-[#64748B]">
+          Elite CV · Version {APP_VERSION}
+        </p>
         <button
           type="button"
           onClick={onClose}
-          className="mt-5 w-full rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 transition-colors"
+          className="mt-4 w-full rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
         >
           Compris
         </button>
@@ -212,35 +220,39 @@ export const ImportCvModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 font-display">Importer mon CV</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
+              Importer mon CV
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
               PDF, Word (.docx) ou photo depuis téléphone ou ordinateur.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 min-w-[40px] min-h-[40px] flex items-center justify-center"
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200 min-w-[40px] min-h-[40px] flex items-center justify-center"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="mt-4 space-y-4">
-          <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/50 p-6 cursor-pointer hover:bg-blue-50 transition-colors">
+        <div className="mt-5 space-y-4">
+          <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#C9A24D]/70 bg-[#C9A24D]/8 p-6 cursor-pointer hover:bg-[#C9A24D]/14 transition-colors duration-200">
             {loading ? (
-              <Loader2 className="w-7 h-7 text-blue-700 animate-spin" />
+              <Loader2 className="w-7 h-7 text-[#9A7420] animate-spin" />
             ) : (
-              <FileUp className="w-7 h-7 text-blue-700" />
+              <FileUp className="w-7 h-7 text-[#9A7420]" />
             )}
-            <span className="mt-2 text-sm font-semibold text-slate-900">
-              {loading ? 'Extraction intelligente en cours...' : 'Sélectionner un fichier (PDF, Word, Photo)'}
+            <span className="mt-2 text-sm font-semibold text-[#0F172A] text-center">
+              {loading
+                ? 'Extraction intelligente en cours...'
+                : 'Sélectionner un fichier (PDF, Word, Photo)'}
             </span>
-            <span className="mt-1 text-xs text-slate-500">
+            <span className="mt-1 text-xs text-[#64748B]">
               Formats acceptés : .pdf, .docx, .jpg, .png
             </span>
             <input
@@ -252,8 +264,8 @@ export const ImportCvModal: React.FC<{
             />
           </label>
 
-          <div className="border-t border-slate-100 pt-3">
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+          <div className="border-t border-slate-100 pt-3.5">
+            <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
               Ou collez le texte de votre CV
             </label>
             <textarea
@@ -261,20 +273,20 @@ export const ImportCvModal: React.FC<{
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
               placeholder="Collez ici le texte de votre CV existant..."
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:outline-none focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200"
             />
             <button
               type="button"
               disabled={loading}
               onClick={handlePasteImport}
-              className="mt-2 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="mt-2.5 w-full rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
             >
               Analyser et remplir mon CV
             </button>
           </div>
 
           {error && (
-            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
               {error}
             </p>
           )}
@@ -338,43 +350,57 @@ export const ShareAppModal: React.FC<{
   const shareText = `Découvrez Elite CV pour créer et télécharger votre CV professionnel : ${publicUrl}`;
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(publicUrl);
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = publicUrl;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 2500);
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-5 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h2 className="text-base font-bold text-slate-900 font-display">Partager Elite CV</h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+          <h2 className="text-base sm:text-lg font-bold text-[#0F172A] font-display">
+            Partager Elite CV
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-500 hover:bg-slate-100"
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <p className="mt-3 text-xs text-slate-600">
+        <p className="mt-3 text-xs text-[#64748B]">
           Partagez l’application avec vos proches ou candidats :
         </p>
 
-        <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2">
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-2">
           <input
             type="text"
             readOnly
             value={publicUrl}
-            className="flex-1 bg-transparent text-xs text-slate-700 outline-none px-1"
+            className="flex-1 bg-transparent text-xs text-[#0F172A] outline-none px-1"
           />
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-800"
+            className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-2 text-xs font-bold text-[#0F172A] shadow-2xs active:scale-[0.98] transition-all duration-200 whitespace-nowrap"
           >
             {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copié' : 'Copier'}
+            {copied ? 'Lien copié' : 'Copier'}
           </button>
         </div>
 
@@ -383,7 +409,7 @@ export const ShareAppModal: React.FC<{
             href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200"
           >
             <Share2 className="w-4 h-4" />
             WhatsApp
@@ -392,9 +418,9 @@ export const ShareAppModal: React.FC<{
             href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(publicUrl)}`}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700"
+            className="flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200"
           >
-            <Share2 className="w-4 h-4" />
+            <Share2 className="w-4 h-4 text-[#C9A24D]" />
             Facebook
           </a>
         </div>
@@ -414,45 +440,51 @@ export const InstallModal: React.FC<{
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-5 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div className="flex items-center gap-2">
-            <Smartphone className="w-5 h-5 text-blue-700" />
-            <h2 className="text-base font-bold text-slate-900 font-display">
+            <Smartphone className="w-5 h-5 text-[#9A7420]" />
+            <h2 className="text-base sm:text-lg font-bold text-[#0F172A] font-display">
               Installer Elite CV
             </h2>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-lg text-slate-500 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="mt-4 space-y-3 text-sm text-slate-700">
+        <div className="mt-4 space-y-3 text-sm text-[#0F172A]">
           {isInstallable ? (
             <>
-              <p>Installez Elite CV sur votre écran d’accueil pour un accès rapide et hors ligne.</p>
+              <p className="text-[#64748B] text-xs sm:text-sm">
+                Installez Elite CV sur votre écran d’accueil pour un accès rapide et hors ligne.
+              </p>
               <button
                 type="button"
                 onClick={async () => {
                   const ok = await onTriggerNativeInstall();
                   if (ok) onClose();
                 }}
-                className="w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800"
+                className="w-full rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
               >
                 Installer maintenant
               </button>
             </>
           ) : isIOS ? (
-            <div className="space-y-2 text-xs leading-relaxed">
-              <p className="font-semibold text-slate-900">Sur iPhone / iPad (Safari) :</p>
+            <div className="space-y-2 text-xs leading-relaxed text-[#0F172A]">
+              <p className="font-semibold">Sur iPhone / iPad (Safari) :</p>
               <p>1. Touchez le bouton <strong>Partager</strong> en bas de Safari.</p>
               <p>2. Faites défiler et touchez <strong>Sur l’écran d’accueil</strong>.</p>
               <p>3. Touchez <strong>Ajouter</strong> en haut à droite.</p>
             </div>
           ) : (
-            <div className="space-y-2 text-xs leading-relaxed">
-              <p className="font-semibold text-slate-900">Sur Android ou Ordinateur (Chrome / Edge) :</p>
+            <div className="space-y-2 text-xs leading-relaxed text-[#0F172A]">
+              <p className="font-semibold">Sur Android ou Ordinateur (Chrome / Edge) :</p>
               <p>
                 Ouvrez le menu du navigateur (⋮) puis sélectionnez{' '}
                 <strong>Installer l’application</strong> ou <strong>Ajouter à l’écran d’accueil</strong>.
@@ -529,20 +561,24 @@ export const AccountModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
-      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200 p-5 sm:p-6 shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div>
-            <h2 className="text-lg font-bold text-slate-900 font-display">
+            <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
               {user ? 'Mon compte & Mes CV' : 'Compte client (facultatif)'}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#64748B] mt-0.5">
               {user
                 ? user.email
                 : 'Retrouvez vos CV sur tous vos appareils ou téléchargez directement sans compte.'}
             </p>
           </div>
-          <button type="button" onClick={onClose} className="p-2 rounded-lg text-slate-500 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] transition-colors duration-200"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -550,11 +586,11 @@ export const AccountModal: React.FC<{
         {user ? (
           <div className="mt-4 space-y-4">
             <div className="space-y-2">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
                 Mes CV enregistrés ({savedCvs.length})
               </h3>
               {savedCvs.length === 0 ? (
-                <p className="text-xs text-slate-500 py-4 text-center rounded-xl border border-dashed border-slate-200">
+                <p className="text-xs text-[#64748B] py-4 text-center rounded-xl border border-dashed border-slate-200">
                   Aucun CV enregistré pour le moment.
                 </p>
               ) : (
@@ -562,7 +598,7 @@ export const AccountModal: React.FC<{
                   {savedCvs.map((cvDoc) => (
                     <div
                       key={cvDoc.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 hover:bg-slate-50"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 transition-all duration-200"
                     >
                       <button
                         type="button"
@@ -572,15 +608,15 @@ export const AccountModal: React.FC<{
                         }}
                         className="flex-1 text-left min-w-0"
                       >
-                        <p className="text-sm font-bold text-slate-900 truncate">{cvDoc.title}</p>
-                        <p className="text-xs text-slate-500">
+                        <p className="text-sm font-bold text-[#0F172A] truncate">{cvDoc.title}</p>
+                        <p className="text-xs text-[#64748B]">
                           {cvDoc.status === 'unlocked' ? 'Débloqué · PDF & Word' : 'Aperçu avec filigrane'}
                         </p>
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteSavedCv(cvDoc.id)}
-                        className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
+                        className="p-2 text-[#64748B] hover:text-rose-600 rounded-xl transition-colors duration-200"
                         title="Supprimer"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -594,7 +630,7 @@ export const AccountModal: React.FC<{
             <button
               type="button"
               onClick={() => logoutUser()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[44px]"
             >
               <LogOut className="w-4 h-4" />
               Se déconnecter
@@ -606,7 +642,7 @@ export const AccountModal: React.FC<{
               type="button"
               onClick={handleGoogle}
               disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+              className="w-full inline-flex items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -631,12 +667,12 @@ export const AccountModal: React.FC<{
 
             <div className="relative flex items-center justify-center">
               <div className="border-t border-slate-200 w-full" />
-              <span className="bg-white px-2 text-[11px] text-slate-400 uppercase">ou par e-mail</span>
+              <span className="bg-white px-2 text-[11px] text-[#64748B] uppercase">ou par e-mail</span>
               <div className="border-t border-slate-200 w-full" />
             </div>
 
             {mode !== 'reset' && (
-              <div className="flex rounded-xl bg-slate-100 p-1">
+              <div className="flex rounded-xl bg-[#F8FAFC] border border-slate-200/80 p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -644,8 +680,10 @@ export const AccountModal: React.FC<{
                     setError('');
                     setInfo('');
                   }}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                    mode === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all duration-200 ${
+                    mode === 'login'
+                      ? 'bg-[#0F172A] text-[#C9A24D] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
                   }`}
                 >
                   Connexion
@@ -657,8 +695,10 @@ export const AccountModal: React.FC<{
                     setError('');
                     setInfo('');
                   }}
-                  className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors ${
-                    mode === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  className={`flex-1 py-2 text-xs font-semibold rounded-xl transition-all duration-200 ${
+                    mode === 'register'
+                      ? 'bg-[#0F172A] text-[#C9A24D] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
                   }`}
                 >
                   Créer un compte
@@ -668,21 +708,21 @@ export const AccountModal: React.FC<{
 
             <form onSubmit={handleEmailAuth} className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">E-mail</label>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1">E-mail</label>
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="vous@exemple.fr"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] outline-none focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200"
                 />
               </div>
 
               {mode !== 'reset' && (
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">Mot de passe</label>
+                    <label className="block text-xs font-semibold text-[#0F172A]">Mot de passe</label>
                     {mode === 'login' && (
                       <button
                         type="button"
@@ -691,7 +731,7 @@ export const AccountModal: React.FC<{
                           setError('');
                           setInfo('');
                         }}
-                        className="text-[11px] font-semibold text-blue-700 hover:underline"
+                        className="text-[11px] font-semibold text-[#8A661A] hover:text-[#0F172A] hover:underline"
                       >
                         Mot de passe oublié ?
                       </button>
@@ -704,7 +744,7 @@ export const AccountModal: React.FC<{
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="6 caractères minimum"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-sm text-[#0F172A] outline-none focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200"
                   />
                 </div>
               )}
@@ -712,7 +752,7 @@ export const AccountModal: React.FC<{
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                className="w-full rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
               >
                 {loading
                   ? 'Chargement...'
@@ -731,7 +771,7 @@ export const AccountModal: React.FC<{
                     setError('');
                     setInfo('');
                   }}
-                  className="w-full text-center text-xs font-semibold text-slate-600 hover:text-slate-900"
+                  className="w-full text-center text-xs font-semibold text-[#64748B] hover:text-[#0F172A]"
                 >
                   Retour à la connexion
                 </button>

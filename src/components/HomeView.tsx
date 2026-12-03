@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -14,6 +15,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { getSampleCvForTemplate } from '../data/templates';
+import { APP_VERSION } from '../lib/appVersion';
 import { buildWhatsAppUrl } from '../lib/pricing';
 import { CvTemplate, HomeSettings, TemplateCategory } from '../types/cv';
 import { CvRenderer } from './CvRenderer';
@@ -186,31 +188,31 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-xs flex flex-col"
+      className="fixed inset-0 z-50 bg-[#0F172A]/95 backdrop-blur-xs flex flex-col"
       role="dialog"
       aria-modal="true"
       aria-label={`Aperçu plein écran du modèle ${template.name}`}
     >
       {/* Always-visible Sticky Top Action Bar */}
-      <div className="shrink-0 bg-slate-900/95 border-b border-slate-800 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
+      <div className="shrink-0 bg-[#1E293B]/95 border-b border-slate-700/70 px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-bold text-white truncate font-display">
             {template.name}
           </h2>
-          <p className="text-[11px] text-slate-400 truncate hidden sm:block">
+          <p className="text-[11px] text-slate-300 truncate hidden sm:block">
             {template.category} · {template.tag}
             {template.hasPhoto && !template.tag.toLowerCase().includes('photo') ? ' · Avec photo' : ''}
           </p>
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <div className="hidden xs:flex sm:flex items-center rounded-lg bg-slate-800 border border-slate-700 p-0.5">
+          <div className="hidden xs:flex sm:flex items-center rounded-xl bg-[#0F172A] border border-slate-700/80 p-0.5">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(1, Number((z - 0.35).toFixed(2))))}
               disabled={zoom <= 1}
               aria-label="Dézoomer"
-              className="w-8 h-8 flex items-center justify-center rounded-md text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-200 hover:bg-[#1E293B] disabled:opacity-40 transition-colors duration-200"
             >
               <ZoomOut className="w-4 h-4" />
             </button>
@@ -222,7 +224,7 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
               onClick={() => setZoom((z) => Math.min(2.8, Number((z + 0.35).toFixed(2))))}
               disabled={zoom >= 2.8}
               aria-label="Zoomer"
-              className="w-8 h-8 flex items-center justify-center rounded-md text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-200 hover:bg-[#1E293B] disabled:opacity-40 transition-colors duration-200"
             >
               <ZoomIn className="w-4 h-4" />
             </button>
@@ -231,7 +233,7 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
           <button
             type="button"
             onClick={() => onChoose(template)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm transition-colors min-h-[40px] whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[40px] whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4 shrink-0" />
             Choisir ce modèle
@@ -241,7 +243,7 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fermer l'aperçu"
-            className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl bg-slate-800 border border-slate-700 text-white hover:bg-slate-700 flex items-center justify-center transition-colors"
+            className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-xl bg-[#0F172A] border border-slate-700/80 text-white hover:bg-[#1E293B] hover:border-[#C9A24D]/60 active:scale-[0.98] flex items-center justify-center transition-all duration-200"
           >
             <X className="w-5 h-5" />
           </button>
@@ -255,7 +257,7 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
         className="flex-1 overflow-auto flex p-2.5 sm:p-5 touch-pan-x touch-pan-y select-none cursor-zoom-in"
       >
         <div
-          className="m-auto shrink-0 rounded-lg overflow-hidden shadow-2xl bg-white ring-1 ring-white/15"
+          className="m-auto shrink-0 rounded-xl overflow-hidden shadow-2xl bg-white ring-1 ring-[#C9A24D]/35"
           style={{ width: `${scaledWidth}px`, height: `${scaledHeight}px` }}
         >
           <div
@@ -280,13 +282,13 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
       </div>
 
       {/* Bottom Help Hint + Mobile Quick Zoom Controls */}
-      <div className="shrink-0 bg-slate-900/90 border-t border-slate-800/80 px-3 py-1.5 flex items-center justify-center gap-3 text-[11px] text-slate-300">
+      <div className="shrink-0 bg-[#1E293B]/95 border-t border-slate-700/70 px-3 py-1.5 flex items-center justify-center gap-3 text-[11px] text-slate-300">
         <span>Double-clic ou pincez pour zoomer</span>
-        <span className="text-slate-600">•</span>
+        <span className="text-slate-500">·</span>
         <button
           type="button"
           onClick={() => setZoom((prev) => (prev > 1.25 ? 1 : 2))}
-          className="text-blue-400 font-semibold hover:underline"
+          className="text-[#E2C275] font-semibold hover:underline"
         >
           {zoom > 1.25 ? 'Réinitialiser (100%)' : 'Zoom x2'}
         </button>
@@ -308,6 +310,7 @@ interface HomeViewProps {
   onOpenImport: () => void;
   onOpenHelp: () => void;
   onOpenShare: () => void;
+  shareCopied?: boolean;
   onOpenInstall: () => void;
   showInstallButton: boolean;
 }
@@ -325,6 +328,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenImport,
   onOpenHelp,
   onOpenShare,
+  shareCopied = false,
   onOpenInstall,
   showInstallButton,
 }) => {
@@ -471,30 +475,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
   return (
     <div className="flex flex-col w-full overflow-x-clip">
       {/* Compact Hero Slideshow: kept small on mobile, moderate on tablet/desktop */}
-      <section className="max-w-[1200px] w-full mx-auto px-3 sm:px-4 lg:px-6 pt-1.5 sm:pt-2.5">
-        <div className="relative rounded-xl overflow-hidden bg-slate-900 h-[56px] sm:h-[72px] md:h-[84px] lg:h-[96px] border border-slate-200">
+      <section className="max-w-[1200px] w-full mx-auto px-3 sm:px-4 lg:px-6 pt-1.5 sm:pt-3">
+        <div className="relative rounded-xl overflow-hidden bg-[#0F172A] h-[56px] sm:h-[72px] md:h-[84px] lg:h-[96px] border border-[#C9A24D]/30 shadow-[0_8px_24px_-12px_rgba(15,23,42,0.35)]">
           {activeSlide ? (
             <img
               key={activeSlide.id}
               src={activeSlide.imageUrl}
               alt={compactSlideCaption || settings.heroTitle}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover transition-opacity duration-500"
+              className="w-full h-full object-cover transition-opacity duration-300"
             />
           ) : (
-            <div className="w-full h-full bg-gradient-to-br from-blue-900 to-slate-900" />
+            <div className="w-full h-full bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#0F172A]" />
           )}
 
-          <div className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-950/70 to-slate-950/25" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#0F172A]/95 via-[#0F172A]/82 to-[#1E293B]/45" />
 
           <div className="absolute inset-0 px-3 py-1.5 sm:px-5 sm:py-2 lg:px-7 flex items-center justify-between gap-2">
             <div className="min-w-0 flex-1 overflow-hidden">
               <div className="flex items-center gap-2 min-w-0">
-                <h1 className="text-[13px] sm:text-lg md:text-xl lg:text-2xl font-extrabold text-white tracking-tight leading-tight whitespace-nowrap font-display">
+                <h1 className="text-[13px] sm:text-lg md:text-xl lg:text-2xl font-bold text-white tracking-tight leading-tight whitespace-nowrap font-display">
                   {settings.heroTitle}
                 </h1>
                 {activeSlide?.stepLabel && (
-                  <span className="hidden md:inline-block text-[11px] lg:text-xs font-semibold text-blue-200 whitespace-nowrap shrink-0">
+                  <span className="hidden md:inline-block text-[11px] lg:text-xs font-semibold text-[#E2C275] whitespace-nowrap shrink-0">
                     · {activeSlide.stepLabel}
                   </span>
                 )}
@@ -512,10 +516,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     type="button"
                     aria-label={`Diapositive ${idx + 1}`}
                     onClick={() => setSlideIndex(idx)}
-                    className={`h-1.5 rounded-full transition-all ${
+                    className={`h-1.5 rounded-full transition-all duration-200 ${
                       idx === currentSlideIdx
-                        ? 'w-5 bg-white'
-                        : 'w-1.5 bg-white/45 hover:bg-white/75'
+                        ? 'w-5 bg-[#C9A24D]'
+                        : 'w-1.5 bg-white/40 hover:bg-white/75'
                     }`}
                   />
                 ))}
@@ -526,7 +530,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </section>
 
       {/* Filters + Horizontal Centered CV Carousel */}
-      <section id="modeles" className="max-w-[1200px] w-full mx-auto px-3 sm:px-4 lg:px-6 pt-2 md:pt-3 pb-3 md:pb-5 flex flex-col">
+      <section id="modeles" className="max-w-[1200px] w-full mx-auto px-3 sm:px-4 lg:px-6 pt-2 md:pt-3.5 pb-4 md:pb-6 flex flex-col">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {CATEGORIES.map((cat) => {
@@ -536,10 +540,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   key={cat}
                   type="button"
                   onClick={() => setActiveCategory(cat)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 transition-colors min-h-[34px] sm:min-h-[38px] ${
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 active:scale-[0.98] transition-all duration-200 min-h-[34px] sm:min-h-[38px] ${
                     active
-                      ? 'bg-blue-700 text-white shadow-xs'
-                      : 'bg-white text-slate-700 border border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                      ? 'bg-[#0F172A] text-[#C9A24D] border border-[#0F172A] shadow-sm'
+                      : 'bg-white text-[#0F172A] border border-slate-200/90 hover:border-[#C9A24D]/60 hover:bg-white shadow-2xs'
                   }`}
                 >
                   {cat}
@@ -549,7 +553,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
 
           {totalCount > 0 && (
-            <p className="text-xs font-bold text-slate-700 whitespace-nowrap shrink-0 tabular-nums px-1.5">
+            <p className="text-xs font-semibold text-[#64748B] whitespace-nowrap shrink-0 tabular-nums px-1.5">
               {carouselIndex + 1} / {totalCount}
             </p>
           )}
@@ -557,21 +561,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Horizontal Carousel */}
         {totalCount === 0 || !activeTemplate ? (
-          <div className="mt-4 rounded-xl bg-white border border-slate-200 p-8 text-center">
-            <p className="text-sm font-semibold text-slate-800">
+          <div className="mt-4 rounded-xl bg-white border border-slate-200/90 p-8 text-center shadow-sm">
+            <p className="text-sm font-semibold text-[#0F172A]">
               Aucun modèle ne correspond à votre recherche.
             </p>
             <button
               type="button"
               onClick={() => setActiveCategory('Tous')}
-              className="mt-3 px-4 py-2 text-xs font-semibold text-blue-700 hover:underline min-h-[44px]"
+              className="mt-3 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-5 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
             >
               Afficher tous les modèles
             </button>
           </div>
         ) : (
           <div
-            className="mt-1.5 sm:mt-2.5 md:mt-3 flex flex-col items-center outline-none w-full"
+            className="mt-1.5 sm:mt-2.5 md:mt-3.5 flex flex-col items-center outline-none w-full"
             tabIndex={0}
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft') {
@@ -652,7 +656,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   type="button"
                   onClick={handlePrev}
                   aria-label="Modèle précédent"
-                  className="absolute left-1 sm:left-2 lg:left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] rounded-full bg-white/95 border border-slate-300 text-slate-800 shadow-md hover:bg-blue-700 hover:text-white hover:border-blue-700 transition-colors flex items-center justify-center"
+                  className="absolute left-1 sm:left-2 lg:left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] rounded-full bg-white/95 border border-slate-200/90 text-[#0F172A] shadow-md hover:bg-[#0F172A] hover:text-[#C9A24D] hover:border-[#0F172A] active:scale-[0.95] transition-all duration-200 flex items-center justify-center"
                 >
                   <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
                 </button>
@@ -667,11 +671,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     setZoomPreviewTemplate(activeTemplate);
                   }}
                   aria-label={`Agrandir le modèle ${activeTemplate.name}`}
-                  className="group relative w-full text-left rounded-xl ring-2 ring-blue-700/80 shadow-xl hover:shadow-2xl transition-all duration-300 focus:outline-none cursor-zoom-in"
+                  className="group relative w-full text-left rounded-xl ring-2 ring-[#C9A24D]/85 shadow-[0_18px_40px_-14px_rgba(15,23,42,0.28)] hover:shadow-[0_22px_48px_-14px_rgba(15,23,42,0.36)] transition-all duration-300 focus:outline-none cursor-zoom-in"
                 >
                   <TemplatePreviewThumb template={activeTemplate} priority />
-                  <span className="absolute bottom-2 right-2 md:bottom-3 md:right-3 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 text-white px-2 py-1 text-[10px] md:text-xs font-semibold opacity-90 group-hover:opacity-100 shadow-xs">
-                    <Maximize2 className="w-3 h-3 md:w-3.5 md:h-3.5" />
+                  <span className="absolute bottom-2 right-2 md:bottom-3 md:right-3 inline-flex items-center gap-1 rounded-xl bg-[#0F172A]/90 border border-[#C9A24D]/45 text-white px-2.5 py-1 text-[10px] md:text-xs font-semibold opacity-92 group-hover:opacity-100 shadow-sm transition-opacity duration-200">
+                    <Maximize2 className="w-3 h-3 md:w-3.5 md:h-3.5 text-[#C9A24D]" />
                     Agrandir
                   </span>
                 </button>
@@ -683,7 +687,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   type="button"
                   onClick={handleNext}
                   aria-label="Modèle suivant"
-                  className="absolute right-1 sm:right-2 lg:right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] rounded-full bg-white/95 border border-slate-300 text-slate-800 shadow-md hover:bg-blue-700 hover:text-white hover:border-blue-700 transition-colors flex items-center justify-center"
+                  className="absolute right-1 sm:right-2 lg:right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] rounded-full bg-white/95 border border-slate-200/90 text-[#0F172A] shadow-md hover:bg-[#0F172A] hover:text-[#C9A24D] hover:border-[#0F172A] active:scale-[0.95] transition-all duration-200 flex items-center justify-center"
                 >
                   <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
                 </button>
@@ -747,16 +751,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
 
             {/* Active Template Name, Metadata & Primary Action */}
-            <div className="mt-1.5 sm:mt-2 md:mt-2.5 w-full max-w-md flex flex-col items-center text-center px-2">
+            <div className="mt-1.5 sm:mt-2 md:mt-3 w-full max-w-md flex flex-col items-center text-center px-2">
               <div className="flex items-center justify-center gap-2">
-                <h2 className="text-sm sm:text-lg font-extrabold text-slate-900 font-display">
+                <h2 className="text-sm sm:text-lg font-bold text-[#0F172A] font-display">
                   {activeTemplate.name}
                 </h2>
-                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 tabular-nums">
+                <span className="text-[11px] sm:text-xs font-semibold text-[#64748B] tabular-nums">
                   {carouselIndex + 1} / {totalCount}
                 </span>
               </div>
-              <p className="text-[11px] sm:text-xs text-slate-500">
+              <p className="text-[11px] sm:text-xs text-[#64748B]">
                 {activeTemplate.category} · {activeTemplate.tag}
                 {activeTemplate.hasPhoto && !activeTemplate.tag.toLowerCase().includes('photo')
                   ? ' · Avec photo'
@@ -769,7 +773,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   onSelectTemplate(activeTemplate.id);
                   onStartWithTemplate(activeTemplate);
                 }}
-                className="mt-2 sm:mt-2.5 w-full sm:w-auto sm:min-w-[260px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-6 py-2.5 sm:py-3 text-sm font-bold text-white hover:bg-blue-800 shadow-sm transition-colors min-h-[42px] sm:min-h-[46px] whitespace-nowrap"
+                className="mt-2 sm:mt-2.5 w-full sm:w-auto sm:min-w-[260px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-6 py-2.5 sm:py-3 text-sm font-bold text-[#0F172A] shadow-sm hover:shadow-md active:scale-[0.98] transition-all duration-200 min-h-[42px] sm:min-h-[46px] whitespace-nowrap"
               >
                 <Sparkles className="w-4 h-4 shrink-0" />
                 Choisir ce modèle
@@ -792,17 +796,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* REAL FOOTER: follows directly after the Choose button without empty gap */}
-      <footer className="mt-3 sm:mt-4 bg-slate-900 text-slate-300 border-t border-slate-800">
+      <footer className="mt-3 sm:mt-4 bg-[#0F172A] text-slate-300 border-t border-[#1E293B]">
         <div className="max-w-[1200px] mx-auto px-4 lg:px-6 py-8 grid grid-cols-1 md:grid-cols-12 gap-8">
           {/* Brand + Description + Share/Install */}
           <div className="md:col-span-5 space-y-3">
-            <div className="flex items-center gap-2 text-white">
-              <span className="w-8 h-8 rounded-lg bg-blue-600 text-white text-xs font-extrabold flex items-center justify-center">
+            <div className="flex items-center gap-2.5 text-white">
+              <span className="w-8 h-8 rounded-xl bg-[#1E293B] border border-[#C9A24D]/50 text-[#C9A24D] text-xs font-bold flex items-center justify-center font-display">
                 EC
               </span>
-              <span className="text-lg font-extrabold tracking-tight font-display">Elite CV</span>
+              <span className="text-lg font-bold tracking-tight font-display">Elite CV</span>
             </div>
-            <p className="text-xs sm:text-sm text-slate-400 leading-relaxed max-w-md">
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-md">
               Créez, importez et optimisez votre CV professionnel en français depuis votre téléphone
               ou ordinateur. Aperçu gratuit, formats PDF et Word prêts pour les recruteurs.
             </p>
@@ -810,16 +814,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenShare}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-800 border border-slate-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-700 transition-colors min-h-[44px]"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1E293B] border border-slate-700/80 px-4 py-2.5 text-xs font-semibold text-white hover:border-[#C9A24D]/60 shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
               >
-                <Share2 className="w-4 h-4 text-blue-400" />
-                Partager l’application
+                {shareCopied ? (
+                  <>
+                    <Check className="w-4 h-4 text-[#C9A24D]" />
+                    Lien copié
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-4 h-4 text-[#C9A24D]" />
+                    Partager l’application
+                  </>
+                )}
               </button>
               {showInstallButton && (
                 <button
                   type="button"
                   onClick={onOpenInstall}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-600 transition-colors min-h-[44px]"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
                 >
                   <Download className="w-4 h-4" />
                   Installer l’application
@@ -830,14 +843,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           {/* Navigation Links */}
           <div className="md:col-span-3 space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-white font-display">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#C9A24D] font-display">
               Navigation
             </h3>
             <ul className="space-y-2 text-xs sm:text-sm">
               <li>
                 <a
                   href="#modeles"
-                  className="hover:text-white transition-colors inline-block py-0.5"
+                  className="hover:text-[#E2C275] transition-colors duration-200 inline-block py-0.5"
                 >
                   Modèles
                 </a>
@@ -846,7 +859,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenPricing}
-                  className="hover:text-white transition-colors py-0.5 text-left"
+                  className="hover:text-[#E2C275] transition-colors duration-200 py-0.5 text-left"
                 >
                   Tarifs
                 </button>
@@ -855,7 +868,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenImport}
-                  className="hover:text-white transition-colors py-0.5 text-left"
+                  className="hover:text-[#E2C275] transition-colors duration-200 py-0.5 text-left"
                 >
                   Importer mon CV
                 </button>
@@ -864,7 +877,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <button
                   type="button"
                   onClick={onOpenHelp}
-                  className="hover:text-white transition-colors py-0.5 text-left"
+                  className="hover:text-[#E2C275] transition-colors duration-200 py-0.5 text-left"
                 >
                   Aide
                 </button>
@@ -874,17 +887,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           {/* Contact / Assistance */}
           <div className="md:col-span-4 space-y-2.5">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-white font-display">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#C9A24D] font-display">
               Contact / Assistance
             </h3>
             <div className="space-y-2.5 text-xs sm:text-sm">
               <div className="flex items-center gap-2">
-                <Mail className="w-4 h-4 text-blue-400 shrink-0" />
+                <Mail className="w-4 h-4 text-[#C9A24D] shrink-0" />
                 <div>
                   <span className="text-slate-400 mr-1.5">E-mail :</span>
                   <a
                     href="mailto:elitecv0@gmail.com"
-                    className="text-white hover:text-blue-300 underline"
+                    className="text-white hover:text-[#E2C275] underline transition-colors duration-200"
                   >
                     elitecv0@gmail.com
                   </a>
@@ -893,12 +906,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <div className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <Phone className="w-4 h-4 text-blue-400 shrink-0" />
+                  <Phone className="w-4 h-4 text-[#C9A24D] shrink-0" />
                   <div>
                     <span className="text-slate-400 mr-1.5">Assistance :</span>
                     <a
                       href="tel:+2290154115223"
-                      className="text-white hover:text-blue-300 underline font-mono-tabular"
+                      className="text-white hover:text-[#E2C275] underline font-mono-tabular transition-colors duration-200"
                     >
                       +229 0154115223
                     </a>
@@ -907,16 +920,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <div className="flex flex-wrap gap-2 pl-6">
                   <a
                     href="tel:+2290154115223"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 border border-slate-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E293B] border border-slate-700/80 px-3.5 py-2 text-xs font-semibold text-white hover:border-[#C9A24D]/60 shadow-sm active:scale-[0.98] transition-all duration-200"
                   >
-                    <Phone className="w-3.5 h-3.5" />
+                    <Phone className="w-3.5 h-3.5 text-[#C9A24D]" />
                     Appeler
                   </a>
                   <a
                     href={supportWhatsAppUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 shadow-sm active:scale-[0.98] transition-all duration-200"
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     WhatsApp
@@ -927,8 +940,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         </div>
 
-        <div className="border-t border-slate-800/80 py-4 px-4 text-center text-[11px] text-slate-500">
-          © {new Date().getFullYear()} Elite CV — Tous droits réservés.
+        <div className="border-t border-[#1E293B] py-4 px-4 text-center text-[11px] text-slate-400">
+          © {new Date().getFullYear()} Elite CV — Tous droits réservés · Version {APP_VERSION}
         </div>
       </footer>
 

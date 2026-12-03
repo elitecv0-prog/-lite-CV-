@@ -2,10 +2,15 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Playfair Display', Georgia, serif;
+    --font-sans: 'Poppins', 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     --font-serif-cv: 'Playfair Display', Georgia, serif;
     --font-mono: 'JetBrains Mono', monospace;
+    --color-navy: #0f172a;
+    --color-slate-navy: #1e293b;
+    --color-gold: #c9a24d;
+    --color-bg: #f8fafc;
+    --color-muted: #64748b;
   }
 
   html, body {
