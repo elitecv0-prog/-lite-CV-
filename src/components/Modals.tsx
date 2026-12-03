@@ -613,17 +613,37 @@ export const AccountModal: React.FC<{
   open: boolean;
   user: User | null;
   savedCvs: UserCvDoc[];
+  initialMode?: 'login' | 'register';
   initialAuthError?: string;
   onClose: () => void;
+  onOpenClientSpace?: () => void;
   onOpenSavedCv: (doc: UserCvDoc) => void;
   onDeleteSavedCv: (id: string) => void;
-}> = ({ open, user, savedCvs, initialAuthError = '', onClose, onOpenSavedCv, onDeleteSavedCv }) => {
-  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
+}> = ({
+  open,
+  user,
+  savedCvs,
+  initialMode = 'login',
+  initialAuthError = '',
+  onClose,
+  onOpenClientSpace,
+  onOpenSavedCv,
+  onDeleteSavedCv,
+}) => {
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+
+  React.useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+      setError('');
+      setInfo('');
+    }
+  }, [open, initialMode]);
 
   if (!open) return null;
 
@@ -737,6 +757,19 @@ export const AccountModal: React.FC<{
                 </div>
               )}
             </div>
+
+            {onOpenClientSpace && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenClientSpace();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs font-bold text-[#C9A24D] shadow-sm transition-all duration-200 min-h-[44px]"
+              >
+                Ouvrir Mon espace client
+              </button>
+            )}
 
             <button
               type="button"

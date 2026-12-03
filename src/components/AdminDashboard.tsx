@@ -1,37 +1,50 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
+  Ban,
+  Calendar,
   Check,
   Coins,
   Copy,
   FileText,
   FileUp,
+  History,
   Image as ImageIcon,
+  Infinity as InfinityIcon,
   LayoutGrid,
   Link2,
   Loader2,
   Lock,
   LogOut,
+  Minus,
   Plus,
+  RefreshCw,
+  Search,
   Share2,
   ShieldCheck,
+  Sparkles,
   Tag,
   Trash2,
   Unlock,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
+  addDoc,
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { ACCENT_PALETTE, EMPTY_CV_DATA } from '../data/templates';
+import { ACCENT_PALETTE, DEFAULT_ADAPTATION_SETTINGS, EMPTY_CV_DATA } from '../data/templates';
 import {
   ADMIN_EMAIL,
   isAdminEmail,
@@ -63,8 +76,15 @@ import {
   tryUploadToFirebaseStorage,
 } from '../lib/firebase';
 import { formatCurrencyAmount, getOfferPriceDisplay } from '../lib/pricing';
+import {
+  formatDatetimeLocalValue,
+  isPrivateLinkExpired,
+  parseTimestampMs,
+} from '../lib/privateLinks';
 import { resolvePublicAppUrl } from '../lib/publicUrl';
 import {
+  AdaptationLogEntry,
+  AdaptationSettings,
   CommerceSettings,
   CurrencyCode,
   CvData,
@@ -83,12 +103,13 @@ interface AdminDashboardProps {
   publicAppUrl: string;
   settings: HomeSettings;
   commerce: CommerceSettings;
+  adaptationSettings: AdaptationSettings;
   templates: CvTemplate[];
   offers: OfferItem[];
   onBackPublic: () => void;
 }
 
-type AdminTab = 'links' | 'offers' | 'commerce' | 'templates' | 'home';
+type AdminTab = 'links' | 'adaptations' | 'offers' | 'commerce' | 'templates' | 'home';
 
 const LAYOUT_OPTIONS: { value: TemplateLayout; label: string }[] = [
   { value: 'classic-serif', label: 'Classique Serif' },
@@ -118,6 +139,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   publicAppUrl,
   settings,
   commerce,
+  adaptationSettings,
   templates,
   offers,
   onBackPublic,
@@ -146,8 +168,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [accentColor, setAccentColor] = useState('#1D4ED8');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [wordFile, setWordFile] = useState<File | null>(null);
+  const [expiresAtInput, setExpiresAtInput] = useState('');
   const [creatingLink, setCreatingLink] = useState(false);
   const [linkStatusMsg, setLinkStatusMsg] = useState('');
+  const [linkActionNotice, setLinkActionNotice] = useState('');
+  const [linkBusyToken, setLinkBusyToken] = useState<string | null>(null);
+  const [expiryDrafts, setExpiryDrafts] = useState<Record<string, string>>({});
   const [offscreenPdfCv, setOffscreenPdfCv] = useState<CvData | null>(null);
   const offscreenPdfRef = useRef<HTMLDivElement | null>(null);
 
@@ -196,6 +222,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [savingHome, setSavingHome] = useState(false);
   const [homeSavedMsg, setHomeSavedMsg] = useState('');
 
+  // Adaptations & Quota Management State
+  const [includedAdaptations, setIncludedAdaptations] = useState<number>(
+    adaptationSettings?.includedAdaptations ?? DEFAULT_ADAPTATION_SETTINGS.includedAdaptations
+  );
+  const [rechargePriceAmount, setRechargePriceAmount] = useState<number>(
+    adaptationSettings?.rechargePriceAmount ?? DEFAULT_ADAPTATION_SETTINGS.rechargePriceAmount
+  );
+  const [maxRecharges, setMaxRecharges] = useState<number>(
+    adaptationSettings?.maxRecharges ?? DEFAULT_ADAPTATION_SETTINGS.maxRecharges
+  );
+  const [savingAdaptSettings, setSavingAdaptSettings] = useState(false);
+  const [adaptSavedMsg, setAdaptSavedMsg] = useState('');
+  const [adaptSearch, setAdaptSearch] = useState('');
+  const [customDeltas, setCustomDeltas] = useState<Record<string, number>>({});
+  const [countAsRechargeMap, setCountAsRechargeMap] = useState<Record<string, boolean>>({});
+  const [adaptActionKey, setAdaptActionKey] = useState<string | null>(null);
+  const [openLogsKey, setOpenLogsKey] = useState<string | null>(null);
+  const [loadingLogsKey, setLoadingLogsKey] = useState<string | null>(null);
+  const [logsByTarget, setLogsByTarget] = useState<Record<string, AdaptationLogEntry[]>>({});
+
   useEffect(() => {
     setHeroTitle(settings.heroTitle);
     setHeroSubtitle(settings.heroSubtitle);
@@ -214,6 +260,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setWhatsappNumber(commerce.whatsappNumber || '+229 0154115223');
     setPaymentNote(commerce.paymentNote || '');
   }, [commerce]);
+
+  useEffect(() => {
+    setIncludedAdaptations(
+      adaptationSettings?.includedAdaptations ?? DEFAULT_ADAPTATION_SETTINGS.includedAdaptations
+    );
+    setRechargePriceAmount(
+      adaptationSettings?.rechargePriceAmount ?? DEFAULT_ADAPTATION_SETTINGS.rechargePriceAmount
+    );
+    setMaxRecharges(
+      adaptationSettings?.maxRecharges ?? DEFAULT_ADAPTATION_SETTINGS.maxRecharges
+    );
+  }, [adaptationSettings]);
 
   // Verify single admin identity (client + server-side ID token check)
   useEffect(() => {
@@ -550,6 +608,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       setLinkStatusMsg('Enregistrement sécurisé des fichiers PDF et Word...');
 
+      const parsedExpiryMs = expiresAtInput ? Date.parse(expiresAtInput) : NaN;
+      const expiresAtVal = Number.isFinite(parsedExpiryMs)
+        ? Timestamp.fromDate(new Date(parsedExpiryMs))
+        : null;
+
       // Create main privateLinks/{token} document
       await setDoc(doc(db, 'privateLinks', token), {
         token,
@@ -565,6 +628,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         hasWordFile: Boolean(finalWordFile),
         pdfFileName: finalPdfFile?.name || '',
         wordFileName: finalWordFile?.name || '',
+        adaptationsRemaining: Math.max(0, Math.round(adaptationSettings?.includedAdaptations ?? 2)),
+        rechargesUsed: 0,
+        unlimitedAdaptations: false,
+        rechargeRequested: false,
+        revoked: false,
+        expiresAt: expiresAtVal,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -608,6 +677,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setCvTitle('');
       setPdfFile(null);
       setWordFile(null);
+      setExpiresAtInput('');
       setLinkStatusMsg('Lien privé généré avec versions PDF et Word prêtes.');
       setTimeout(() => setLinkStatusMsg(''), 4000);
     } catch (err) {
@@ -627,6 +697,156 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `privateLinks/${link.token}`);
+    }
+  };
+
+  const handleRevokeLink = async (link: PrivateLinkDoc) => {
+    setLinkBusyToken(link.token);
+    try {
+      await updateDoc(doc(db, 'privateLinks', link.token), {
+        revoked: true,
+        revokedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      setLinkActionNotice(`Lien de ${link.clientName} révoqué.`);
+      setTimeout(() => setLinkActionNotice(''), 3500);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `privateLinks/${link.token}`);
+    } finally {
+      setLinkBusyToken(null);
+    }
+  };
+
+  const handleRegenerateLink = async (link: PrivateLinkDoc) => {
+    setLinkBusyToken(link.token);
+    try {
+      const newToken = generateUnguessableToken(32);
+      const draftExpiry = expiryDrafts[link.token];
+      let nextExpiresAt: Timestamp | null = null;
+      if (draftExpiry) {
+        const ms = Date.parse(draftExpiry);
+        if (Number.isFinite(ms)) nextExpiresAt = Timestamp.fromDate(new Date(ms));
+      } else {
+        const existingMs = parseTimestampMs(link.expiresAt);
+        if (existingMs !== null && existingMs > Date.now()) {
+          nextExpiresAt = Timestamp.fromDate(new Date(existingMs));
+        }
+      }
+
+      await setDoc(doc(db, 'privateLinks', newToken), {
+        token: newToken,
+        clientName: link.clientName,
+        title: link.title,
+        status: link.status,
+        templateId: link.templateId,
+        accentColor: link.accentColor,
+        offerLabel: link.offerLabel || 'CV Professionnel',
+        priceLabel: link.priceLabel || '',
+        cvData: sanitizeCvForFirestore(link.cvData || EMPTY_CV_DATA),
+        ...(link.coverLetter ? { coverLetter: link.coverLetter } : {}),
+        hasPdfFile: Boolean(link.hasPdfFile),
+        hasWordFile: Boolean(link.hasWordFile),
+        pdfFileName: link.pdfFileName || '',
+        wordFileName: link.wordFileName || '',
+        ...(link.ownerUid ? { ownerUid: link.ownerUid } : {}),
+        adaptationsRemaining:
+          typeof link.adaptationsRemaining === 'number'
+            ? link.adaptationsRemaining
+            : Math.max(0, Math.round(adaptationSettings?.includedAdaptations ?? 2)),
+        rechargesUsed: typeof link.rechargesUsed === 'number' ? link.rechargesUsed : 0,
+        unlimitedAdaptations: Boolean(link.unlimitedAdaptations),
+        rechargeRequested: Boolean(link.rechargeRequested),
+        revoked: false,
+        expiresAt: nextExpiresAt,
+        replacedFromToken: link.token,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (link.hasPdfFile) {
+        const pdfSnap = await getDoc(doc(db, 'privateLinks', link.token, 'unlockedFiles', 'pdf'));
+        if (pdfSnap.exists()) {
+          const pdfData = pdfSnap.data() as Record<string, unknown>;
+          await setDoc(doc(db, 'privateLinks', newToken, 'unlockedFiles', 'pdf'), {
+            fileType: 'pdf',
+            fileName: String(pdfData.fileName || link.pdfFileName || 'cv.pdf'),
+            mimeType: String(pdfData.mimeType || 'application/pdf'),
+            ...(pdfData.storageUrl ? { storageUrl: String(pdfData.storageUrl) } : {}),
+            ...(pdfData.base64Data ? { base64Data: String(pdfData.base64Data) } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (link.hasWordFile) {
+        const wordSnap = await getDoc(doc(db, 'privateLinks', link.token, 'unlockedFiles', 'word'));
+        if (wordSnap.exists()) {
+          const wordData = wordSnap.data() as Record<string, unknown>;
+          await setDoc(doc(db, 'privateLinks', newToken, 'unlockedFiles', 'word'), {
+            fileType: 'word',
+            fileName: String(wordData.fileName || link.wordFileName || 'cv.docx'),
+            mimeType: String(
+              wordData.mimeType ||
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            ),
+            ...(wordData.storageUrl ? { storageUrl: String(wordData.storageUrl) } : {}),
+            ...(wordData.base64Data ? { base64Data: String(wordData.base64Data) } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      await updateDoc(doc(db, 'privateLinks', link.token), {
+        revoked: true,
+        revokedAt: serverTimestamp(),
+        replacedByToken: newToken,
+        updatedAt: serverTimestamp(),
+      });
+
+      const nextUrl = buildPrivateUrl(newToken);
+      try {
+        await navigator.clipboard.writeText(nextUrl);
+      } catch {
+        // Ignore clipboard errors in restricted browsers
+      }
+      setCopiedToken(newToken);
+      setTimeout(() => setCopiedToken(null), 2500);
+      setLinkActionNotice(
+        `Nouveau lien généré et copié pour ${link.clientName}. L’ancien lien est révoqué.`
+      );
+      setTimeout(() => setLinkActionNotice(''), 5000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'privateLinks');
+    } finally {
+      setLinkBusyToken(null);
+    }
+  };
+
+  const handleUpdateLinkExpiry = async (link: PrivateLinkDoc, rawDatetimeLocal: string) => {
+    setLinkBusyToken(link.token);
+    try {
+      const parsedMs = rawDatetimeLocal ? Date.parse(rawDatetimeLocal) : NaN;
+      const nextExpiresAt = Number.isFinite(parsedMs)
+        ? Timestamp.fromDate(new Date(parsedMs))
+        : null;
+      await updateDoc(doc(db, 'privateLinks', link.token), {
+        expiresAt: nextExpiresAt,
+        updatedAt: serverTimestamp(),
+      });
+      setExpiryDrafts((prev) => ({
+        ...prev,
+        [link.token]: rawDatetimeLocal,
+      }));
+      setLinkActionNotice(
+        nextExpiresAt
+          ? `Expiration mise à jour pour ${link.clientName}.`
+          : `Lien de ${link.clientName} défini comme permanent (aucune expiration).`
+      );
+      setTimeout(() => setLinkActionNotice(''), 3500);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `privateLinks/${link.token}`);
+    } finally {
+      setLinkBusyToken(null);
     }
   };
 
@@ -820,6 +1040,159 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       handleFirestoreError(err, OperationType.WRITE, 'settings/home');
     } finally {
       setSavingHome(false);
+    }
+  };
+
+  const handleSaveAdaptationSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAdaptSettings(true);
+    setAdaptSavedMsg('');
+    try {
+      const nextIncluded = Math.max(0, Math.min(100, Math.round(Number(includedAdaptations) || 0)));
+      const nextPrice = Math.max(0, Math.min(1000000, Number(rechargePriceAmount) || 0));
+      const nextMax = Math.max(0, Math.min(50, Math.round(Number(maxRecharges) || 0)));
+      await setDoc(doc(db, 'settings', 'adaptations'), {
+        includedAdaptations: nextIncluded,
+        rechargePriceAmount: nextPrice,
+        maxRecharges: nextMax,
+        updatedAt: serverTimestamp(),
+      });
+      setAdaptSavedMsg('Réglages enregistrés et appliqués immédiatement.');
+      setTimeout(() => setAdaptSavedMsg(''), 3000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'settings/adaptations');
+    } finally {
+      setSavingAdaptSettings(false);
+    }
+  };
+
+  const loadLogsForTarget = async (colName: 'privateLinks' | 'userCvs', docId: string) => {
+    const key = `${colName}:${docId}`;
+    setLoadingLogsKey(key);
+    try {
+      const qLogs = query(
+        collection(db, colName, docId, 'adaptationLogs'),
+        orderBy('createdAt', 'desc')
+      );
+      const snap = await getDocs(qLogs);
+      const entries: AdaptationLogEntry[] = snap.docs.map((d) => ({
+        ...(d.data() as AdaptationLogEntry),
+        id: d.id,
+      }));
+      setLogsByTarget((prev) => ({ ...prev, [key]: entries }));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `${colName}/${docId}/adaptationLogs`);
+    } finally {
+      setLoadingLogsKey(null);
+    }
+  };
+
+  const handleToggleLogs = (colName: 'privateLinks' | 'userCvs', docId: string) => {
+    const key = `${colName}:${docId}`;
+    if (openLogsKey === key) {
+      setOpenLogsKey(null);
+      return;
+    }
+    setOpenLogsKey(key);
+    void loadLogsForTarget(colName, docId);
+  };
+
+  const handleAdjustAdaptations = async (params: {
+    colName: 'privateLinks' | 'userCvs';
+    docId: string;
+    currentRemaining: number;
+    currentRecharges: number;
+    delta: number;
+    incrementRecharge: boolean;
+    note?: string;
+  }) => {
+    const key = `${params.colName}:${params.docId}`;
+    setAdaptActionKey(key);
+    try {
+      const nextRemaining = Math.max(0, Math.min(500, params.currentRemaining + params.delta));
+      const actualDelta = nextRemaining - params.currentRemaining;
+      const nextRecharges = params.incrementRecharge
+        ? Math.min(100, params.currentRecharges + 1)
+        : params.currentRecharges;
+
+      await updateDoc(doc(db, params.colName, params.docId), {
+        adaptationsRemaining: nextRemaining,
+        rechargesUsed: nextRecharges,
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+
+      const defaultNote =
+        params.delta >= 0
+          ? params.incrementRecharge
+            ? `Recharge validée par l'admin (+${Math.abs(actualDelta)} adaptation${Math.abs(actualDelta) > 1 ? 's' : ''})`
+            : `Ajout manuel par l'admin (+${Math.abs(actualDelta)} adaptation${Math.abs(actualDelta) > 1 ? 's' : ''})`
+          : `Retrait manuel par l'admin (${actualDelta} adaptation${Math.abs(actualDelta) > 1 ? 's' : ''})`;
+
+      await addDoc(collection(db, params.colName, params.docId, 'adaptationLogs'), {
+        action: params.delta >= 0 ? 'admin_add' : 'admin_remove',
+        delta: actualDelta,
+        balanceAfter: nextRemaining,
+        note: params.note || defaultNote,
+        createdAt: serverTimestamp(),
+      });
+
+      if (openLogsKey === key || logsByTarget[key]) {
+        await loadLogsForTarget(params.colName, params.docId);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${params.colName}/${params.docId}`);
+    } finally {
+      setAdaptActionKey(null);
+    }
+  };
+
+  const handleDismissRechargeRequest = async (colName: 'privateLinks' | 'userCvs', docId: string) => {
+    const key = `${colName}:${docId}`;
+    setAdaptActionKey(key);
+    try {
+      await updateDoc(doc(db, colName, docId), {
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${colName}/${docId}`);
+    } finally {
+      setAdaptActionKey(null);
+    }
+  };
+
+  const handleToggleUnlimited = async (
+    colName: 'privateLinks' | 'userCvs',
+    docId: string,
+    currentUnlimited: boolean,
+    currentRemaining: number
+  ) => {
+    const key = `${colName}:${docId}`;
+    setAdaptActionKey(key);
+    try {
+      const nextUnlimited = !currentUnlimited;
+      await updateDoc(doc(db, colName, docId), {
+        unlimitedAdaptations: nextUnlimited,
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+      await addDoc(collection(db, colName, docId, 'adaptationLogs'), {
+        action: 'admin_unlimited',
+        delta: 0,
+        balanceAfter: nextUnlimited ? -1 : currentRemaining,
+        note: nextUnlimited
+          ? 'Déblocage exceptionnel au-delà de la limite activé par l’admin'
+          : 'Déblocage exceptionnel désactivé par l’admin',
+        createdAt: serverTimestamp(),
+      });
+      if (openLogsKey === key || logsByTarget[key]) {
+        await loadLogsForTarget(colName, docId);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${colName}/${docId}`);
+    } finally {
+      setAdaptActionKey(null);
     }
   };
 
@@ -1078,35 +1451,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       </header>
 
       {/* Admin Navigation Tabs */}
-      <div className="bg-white border-b border-slate-200 px-4">
-        <div className="max-w-7xl mx-auto flex gap-2 overflow-x-auto no-scrollbar">
-          {[
-            { id: 'links', label: `Liens privés (${privateLinks.length})`, icon: Link2 },
-            { id: 'offers', label: `Tarifs (${offers.length})`, icon: Tag },
-            { id: 'commerce', label: 'Devises & Paiement', icon: Coins },
-            { id: 'templates', label: `Modèles (${templates.length})`, icon: LayoutGrid },
-            { id: 'home', label: 'Accueil & Diaporama', icon: ImageIcon },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id as AdminTab)}
-                className={`inline-flex items-center gap-1.5 px-4 py-3 text-xs font-semibold border-b-2 whitespace-nowrap shrink-0 transition-colors ${
-                  active
-                    ? 'border-blue-700 text-blue-700'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {(() => {
+        const pendingRechargeCount =
+          privateLinks.filter((l) => l.rechargeRequested).length +
+          clientCvs.filter((c) => c.rechargeRequested).length;
+        return (
+          <div className="bg-white border-b border-slate-200 px-4">
+            <div className="max-w-7xl mx-auto flex gap-2 overflow-x-auto no-scrollbar">
+              {[
+                { id: 'links', label: `Liens privés (${privateLinks.length})`, icon: Link2 },
+                {
+                  id: 'adaptations',
+                  label:
+                    pendingRechargeCount > 0
+                      ? `Adaptations (${pendingRechargeCount} en attente)`
+                      : 'Adaptations',
+                  icon: Sparkles,
+                },
+                { id: 'offers', label: `Tarifs (${offers.length})`, icon: Tag },
+                { id: 'commerce', label: 'Devises & Paiement', icon: Coins },
+                { id: 'templates', label: `Modèles (${templates.length})`, icon: LayoutGrid },
+                { id: 'home', label: 'Accueil & Diaporama', icon: ImageIcon },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id as AdminTab)}
+                    className={`inline-flex items-center gap-1.5 px-4 py-3 text-xs font-semibold border-b-2 whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'border-blue-700 text-blue-700'
+                        : 'border-transparent text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       <div className="max-w-7xl mx-auto px-4 pt-6">
         {/* TAB 1: PRIVATE LINKS & CLIENT CVS */}
@@ -1240,6 +1628,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 automatiquement et prêt au téléchargement dès l’envoi.
               </p>
 
+              <div className="pt-1">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Date d’expiration (facultative — vide = permanent)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="datetime-local"
+                    value={expiresAtInput}
+                    onChange={(e) => setExpiresAtInput(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700"
+                  />
+                  {expiresAtInput && (
+                    <button
+                      type="button"
+                      onClick={() => setExpiresAtInput('')}
+                      className="rounded-xl border border-slate-200 px-2.5 py-2 text-xs text-slate-600 hover:bg-slate-50"
+                    >
+                      Effacer
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="submit"
                 disabled={creatingLink}
@@ -1258,9 +1669,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {/* Existing Private Links */}
             <div className="lg:col-span-7 space-y-3">
-              <h2 className="text-base font-bold text-slate-900 font-display">
-                Tableau de bord des CV & Liens générés
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  Tableau de bord des CV & Liens générés
+                </h2>
+                {linkActionNotice && (
+                  <span className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1">
+                    {linkActionNotice}
+                  </span>
+                )}
+              </div>
               {privateLinks.length === 0 ? (
                 <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-sm text-slate-500">
                   Aucun lien privé généré pour le moment.
@@ -1269,14 +1687,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 privateLinks.map((link) => {
                   const fullUrl = buildPrivateUrl(link.token);
                   const unlocked = link.status === 'unlocked';
+                  const isRevoked = link.revoked === true;
+                  const isExpired = isPrivateLinkExpired(link);
+                  const expiryMs = parseTimestampMs(link.expiresAt);
+                  const draftExpiryValue =
+                    expiryDrafts[link.token] ?? formatDatetimeLocalValue(link.expiresAt);
+                  const busy = linkBusyToken === link.token;
                   return (
                     <div
                       key={link.token}
-                      className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3"
+                      className={`rounded-2xl bg-white border p-4 space-y-3 ${
+                        isRevoked || isExpired
+                          ? 'border-rose-200 bg-rose-50/20'
+                          : 'border-slate-200'
+                      }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <p className="text-sm font-bold text-slate-900">{link.clientName}</p>
                             <span className="text-xs text-slate-400">·</span>
                             <span
@@ -1286,6 +1714,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             >
                               {unlocked ? 'Déverrouillé' : 'En attente de paiement'}
                             </span>
+                            {isRevoked ? (
+                              <span className="text-[11px] font-bold text-rose-700 bg-rose-100 border border-rose-200 rounded-md px-2 py-0.5">
+                                Révoqué
+                              </span>
+                            ) : isExpired ? (
+                              <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-200 rounded-md px-2 py-0.5">
+                                Expiré
+                              </span>
+                            ) : expiryMs !== null ? (
+                              <span className="text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded-md px-2 py-0.5">
+                                Expire le{' '}
+                                {new Date(expiryMs).toLocaleString('fr-FR', {
+                                  dateStyle: 'short',
+                                  timeStyle: 'short',
+                                })}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
+                                Permanent
+                              </span>
+                            )}
+                            {link.ownerUid && (
+                              <span className="text-[11px] font-medium text-slate-700 bg-slate-100 border border-slate-200 rounded-md px-2 py-0.5">
+                                Espace client lié
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-slate-600 mt-0.5">
                             {link.title} · {link.offerLabel || 'Offre'} ({link.priceLabel || '—'})
@@ -1297,10 +1751,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </p>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleToggleLock(link)}
+                            disabled={busy}
                             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-white transition-colors ${
                               unlocked
                                 ? 'bg-amber-600 hover:bg-amber-700'
@@ -1320,6 +1775,32 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             )}
                           </button>
 
+                          {!isRevoked && (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeLink(link)}
+                              disabled={busy}
+                              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 px-3 py-2 text-xs font-semibold text-rose-700 transition-colors"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                              Révoquer
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => handleRegenerateLink(link)}
+                            disabled={busy}
+                            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800 transition-colors"
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5 text-blue-700" />
+                            )}
+                            Générer un nouveau lien
+                          </button>
+
                           <button
                             type="button"
                             onClick={() => handleDeleteLink(link.token)}
@@ -1329,6 +1810,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
+                      </div>
+
+                      {/* Optional Expiration Date Editor */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-600">
+                          <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                          Expiration :
+                        </span>
+                        <input
+                          type="datetime-local"
+                          value={draftExpiryValue}
+                          onChange={(e) =>
+                            setExpiryDrafts((prev) => ({
+                              ...prev,
+                              [link.token]: e.target.value,
+                            }))
+                          }
+                          className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700"
+                        />
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleUpdateLinkExpiry(link, draftExpiryValue)}
+                          className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                        >
+                          Appliquer
+                        </button>
+                        {(expiryMs !== null || draftExpiryValue) && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleUpdateLinkExpiry(link, '')}
+                            className="rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700"
+                          >
+                            Rendre permanent
+                          </button>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
@@ -1438,6 +1956,500 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         )}
+
+        {/* TAB: ADAPTATIONS & QUOTA MANAGEMENT */}
+        {activeTab === 'adaptations' && (() => {
+          const defaultIncluded =
+            adaptationSettings?.includedAdaptations ?? DEFAULT_ADAPTATION_SETTINGS.includedAdaptations;
+          const defaultMaxRecharges =
+            adaptationSettings?.maxRecharges ?? DEFAULT_ADAPTATION_SETTINGS.maxRecharges;
+
+          type UnifiedCvTarget = {
+            colName: 'privateLinks' | 'userCvs';
+            id: string;
+            key: string;
+            displayClientName: string;
+            cvTitle: string;
+            status: 'locked' | 'unlocked';
+            adaptationsRemaining: number;
+            rechargesUsed: number;
+            unlimitedAdaptations: boolean;
+            rechargeRequested: boolean;
+          };
+
+          const allTargets: UnifiedCvTarget[] = [
+            ...privateLinks.map((link) => ({
+              colName: 'privateLinks' as const,
+              id: link.token,
+              key: `privateLinks:${link.token}`,
+              displayClientName: link.clientName || link.cvData?.fullName || 'Client lien privé',
+              cvTitle: link.title || link.cvData?.headline || 'CV',
+              status: link.status,
+              adaptationsRemaining:
+                typeof link.adaptationsRemaining === 'number'
+                  ? link.adaptationsRemaining
+                  : defaultIncluded,
+              rechargesUsed: typeof link.rechargesUsed === 'number' ? link.rechargesUsed : 0,
+              unlimitedAdaptations: Boolean(link.unlimitedAdaptations),
+              rechargeRequested: Boolean(link.rechargeRequested),
+            })),
+            ...clientCvs.map((cvDoc) => ({
+              colName: 'userCvs' as const,
+              id: cvDoc.id,
+              key: `userCvs:${cvDoc.id}`,
+              displayClientName: cvDoc.cvData?.fullName || cvDoc.title || 'Client compte',
+              cvTitle: cvDoc.title || cvDoc.cvData?.headline || 'CV',
+              status: cvDoc.status,
+              adaptationsRemaining:
+                typeof cvDoc.adaptationsRemaining === 'number'
+                  ? cvDoc.adaptationsRemaining
+                  : defaultIncluded,
+              rechargesUsed: typeof cvDoc.rechargesUsed === 'number' ? cvDoc.rechargesUsed : 0,
+              unlimitedAdaptations: Boolean(cvDoc.unlimitedAdaptations),
+              rechargeRequested: Boolean(cvDoc.rechargeRequested),
+            })),
+          ];
+
+          const pendingTargets = allTargets.filter((item) => item.rechargeRequested);
+          const term = adaptSearch.trim().toLowerCase();
+          const filteredTargets = term
+            ? allTargets.filter(
+                (item) =>
+                  item.displayClientName.toLowerCase().includes(term) ||
+                  item.cvTitle.toLowerCase().includes(term) ||
+                  item.id.toLowerCase().includes(term)
+              )
+            : allTargets;
+
+          const formatLogDate = (raw: unknown): string => {
+            if (!raw) return 'À l’instant';
+            if (typeof raw === 'object' && raw !== null && 'toDate' in raw) {
+              const fn = (raw as { toDate?: () => Date }).toDate;
+              if (typeof fn === 'function') {
+                return fn().toLocaleString('fr-FR', {
+                  dateStyle: 'short',
+                  timeStyle: 'short',
+                });
+              }
+            }
+            if (typeof raw === 'string' || typeof raw === 'number') {
+              const d = new Date(raw);
+              if (!Number.isNaN(d.getTime())) {
+                return d.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+              }
+            }
+            return 'Horodatage serveur';
+          };
+
+          return (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Settings Form */}
+              <form
+                onSubmit={handleSaveAdaptationSettings}
+                className="lg:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-blue-700" />
+                  <h2 className="text-base font-bold text-slate-900 font-display">
+                    Réglages des adaptations
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Modifiez le quota inclus, le tarif de recharge et le plafond. Tout changement
+                  s’applique immédiatement sans modifier le code.
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Adaptations incluses par CV
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    required
+                    value={includedAdaptations}
+                    onChange={(e) => setIncludedAdaptations(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Prix d’une recharge ({commerce.primaryCurrency})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    step="any"
+                    required
+                    value={rechargePriceAmount}
+                    onChange={(e) => setRechargePriceAmount(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Affiché aux clients :{' '}
+                    <span className="font-semibold text-slate-800">
+                      {formatCurrencyAmount(Number(rechargePriceAmount) || 0, commerce.primaryCurrency)}
+                    </span>
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Nombre maximal de recharges par CV
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    required
+                    value={maxRecharges}
+                    onChange={(e) => setMaxRecharges(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingAdaptSettings}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {savingAdaptSettings && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Enregistrer les réglages
+                </button>
+
+                {adaptSavedMsg && (
+                  <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    {adaptSavedMsg}
+                  </p>
+                )}
+              </form>
+
+              {/* Right Column: Pending Requests + Searchable CV List */}
+              <div className="lg:col-span-8 space-y-5">
+                {pendingTargets.length > 0 && (
+                  <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-700" />
+                      <h3 className="text-sm font-bold text-amber-950 font-display">
+                        Recharges en attente de validation ({pendingTargets.length})
+                      </h3>
+                    </div>
+                    <div className="space-y-2.5">
+                      {pendingTargets.map((item) => {
+                        const qty = Math.max(1, customDeltas[item.key] ?? 1);
+                        const busy = adaptActionKey === item.key;
+                        return (
+                          <div
+                            key={`pending-${item.key}`}
+                            className="rounded-xl bg-white border border-amber-200 p-3 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div>
+                              <p className="text-xs font-bold text-slate-900">
+                                {item.displayClientName} — {item.cvTitle}
+                              </p>
+                              <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                                Restantes : {item.adaptationsRemaining} · Recharges :{' '}
+                                {item.rechargesUsed}/{defaultMaxRecharges}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="text-[11px] font-semibold text-slate-600">
+                                Créditer :
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                value={qty}
+                                onChange={(e) =>
+                                  setCustomDeltas((prev) => ({
+                                    ...prev,
+                                    [item.key]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-xs font-mono-tabular text-center"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleAdjustAdaptations({
+                                    colName: item.colName,
+                                    docId: item.id,
+                                    currentRemaining: item.adaptationsRemaining,
+                                    currentRecharges: item.rechargesUsed,
+                                    delta: qty,
+                                    incrementRecharge: true,
+                                    note: `Recharge validée (+${qty} adaptation${qty > 1 ? 's' : ''})`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Valider (+{qty})
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleDismissRechargeRequest(item.colName, item.id)
+                                }
+                                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Ignorer
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Search Box */}
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 font-display">
+                      Suivi des CV et quotas ({filteredTargets.length})
+                    </h3>
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={adaptSearch}
+                        onChange={(e) => setAdaptSearch(e.target.value)}
+                        placeholder="Rechercher par nom du client..."
+                        className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredTargets.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-4 text-center">
+                      Aucun CV trouvé pour cette recherche.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredTargets.map((item) => {
+                        const qty = Math.max(1, customDeltas[item.key] ?? 1);
+                        const asRecharge = Boolean(countAsRechargeMap[item.key]);
+                        const busy = adaptActionKey === item.key;
+                        const isLogsOpen = openLogsKey === item.key;
+                        const logs = logsByTarget[item.key] || [];
+                        const loadingLogs = loadingLogsKey === item.key;
+
+                        return (
+                          <div
+                            key={item.key}
+                            className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="text-sm font-bold text-slate-900">
+                                    {item.displayClientName}
+                                  </p>
+                                  <span className="text-[11px] font-semibold text-slate-500 bg-white border border-slate-200 rounded-md px-2 py-0.5">
+                                    {item.colName === 'privateLinks' ? 'Lien privé' : 'Compte client'}
+                                  </span>
+                                  {item.unlimitedAdaptations && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
+                                      <InfinityIcon className="w-3 h-3" />
+                                      Illimité exceptionnel
+                                    </span>
+                                  )}
+                                  {item.rechargeRequested && (
+                                    <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 rounded-md px-2 py-0.5">
+                                      Paiement signalé
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-600 mt-0.5">{item.cvTitle}</p>
+                              </div>
+
+                              <div className="text-right font-mono-tabular">
+                                <p className="text-xs font-bold text-slate-900">
+                                  {item.unlimitedAdaptations
+                                    ? 'Adaptations : Illimité'
+                                    : `Adaptations restantes : ${item.adaptationsRemaining}`}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Recharges : {item.rechargesUsed}/{defaultMaxRecharges}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Action Controls */}
+                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80">
+                              <input
+                                type="number"
+                                min={1}
+                                max={50}
+                                value={qty}
+                                onChange={(e) =>
+                                  setCustomDeltas((prev) => ({
+                                    ...prev,
+                                    [item.key]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                aria-label="Nombre d'adaptations"
+                                className="w-16 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-center"
+                              />
+
+                              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 mr-1 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={asRecharge}
+                                  onChange={(e) =>
+                                    setCountAsRechargeMap((prev) => ({
+                                      ...prev,
+                                      [item.key]: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                Compter comme recharge
+                              </label>
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleAdjustAdaptations({
+                                    colName: item.colName,
+                                    docId: item.id,
+                                    currentRemaining: item.adaptationsRemaining,
+                                    currentRecharges: item.rechargesUsed,
+                                    delta: qty,
+                                    incrementRecharge: asRecharge,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-blue-700 hover:bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Ajouter des adaptations
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busy || item.adaptationsRemaining <= 0}
+                                onClick={() =>
+                                  void handleAdjustAdaptations({
+                                    colName: item.colName,
+                                    docId: item.id,
+                                    currentRemaining: item.adaptationsRemaining,
+                                    currentRecharges: item.rechargesUsed,
+                                    delta: -qty,
+                                    incrementRecharge: false,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                                Retirer
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleToggleUnlimited(
+                                    item.colName,
+                                    item.id,
+                                    item.unlimitedAdaptations,
+                                    item.adaptationsRemaining
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                                  item.unlimitedAdaptations
+                                    ? 'bg-indigo-700 border-indigo-700 text-white hover:bg-indigo-800'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <InfinityIcon className="w-3.5 h-3.5" />
+                                {item.unlimitedAdaptations
+                                  ? 'Désactiver l’illimité'
+                                  : 'Débloquer au-delà de la limite'}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleToggleLogs(item.colName, item.id)}
+                                className="ml-auto inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <History className="w-3.5 h-3.5" />
+                                {isLogsOpen ? 'Masquer l’historique' : 'Historique'}
+                              </button>
+                            </div>
+
+                            {/* Expandable Dated Logs */}
+                            {isLogsOpen && (
+                              <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                  Historique des adaptations et crédits
+                                </p>
+                                {loadingLogs ? (
+                                  <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    Chargement de l’historique...
+                                  </div>
+                                ) : logs.length === 0 ? (
+                                  <p className="text-xs text-slate-500 py-1">
+                                    Aucun mouvement enregistré pour le moment.
+                                  </p>
+                                ) : (
+                                  <div className="divide-y divide-slate-100">
+                                    {logs.map((entry, idx) => (
+                                      <div
+                                        key={entry.id || idx}
+                                        className="py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                      >
+                                        <div>
+                                          <p className="font-medium text-slate-800">{entry.note}</p>
+                                          <p className="text-[11px] text-slate-400">
+                                            {formatLogDate(entry.createdAt)}
+                                          </p>
+                                        </div>
+                                        <div className="text-right font-mono-tabular">
+                                          <span
+                                            className={`font-bold ${
+                                              entry.delta > 0
+                                                ? 'text-emerald-700'
+                                                : entry.delta < 0
+                                                ? 'text-rose-700'
+                                                : 'text-indigo-700'
+                                            }`}
+                                          >
+                                            {entry.delta > 0
+                                              ? `+${entry.delta}`
+                                              : entry.delta < 0
+                                              ? `${entry.delta}`
+                                              : '0'}
+                                          </span>
+                                          <span className="text-[11px] text-slate-500 ml-2">
+                                            {entry.balanceAfter === -1
+                                              ? 'Solde : Illimité'
+                                              : `Solde : ${entry.balanceAfter}`}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* TAB 2: OFFERS / PRICING */}
         {activeTab === 'offers' && (

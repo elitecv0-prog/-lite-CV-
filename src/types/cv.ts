@@ -120,6 +120,28 @@ export interface OfferItem {
   sortOrder: number;
 }
 
+export interface AdaptationSettings {
+  includedAdaptations: number;
+  rechargePriceAmount: number;
+  maxRecharges: number;
+  updatedAt?: unknown;
+}
+
+export interface AdaptationLogEntry {
+  id?: string;
+  action:
+    | 'admin_add'
+    | 'admin_remove'
+    | 'admin_unlimited'
+    | 'client_adapt'
+    | 'client_recharge_request';
+  delta: number;
+  balanceAfter: number;
+  note: string;
+  userId?: string;
+  createdAt?: unknown;
+}
+
 export interface UserCvDoc {
   id: string;
   userId: string;
@@ -131,6 +153,11 @@ export interface UserCvDoc {
   cvData: CvData;
   coverLetter?: string;
   atsScore?: number;
+  adaptationsRemaining?: number;
+  rechargesUsed?: number;
+  unlimitedAdaptations?: boolean;
+  rechargeRequested?: boolean;
+  rechargeRequestedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -145,13 +172,74 @@ export interface PrivateLinkDoc {
   offerLabel?: string;
   priceLabel?: string;
   cvData: CvData;
+  coverLetter?: string;
   hasPdfFile?: boolean;
   hasWordFile?: boolean;
   pdfFileName?: string;
   wordFileName?: string;
   ownerUid?: string;
+  clientEditedAt?: unknown;
+  adaptationsRemaining?: number;
+  rechargesUsed?: number;
+  unlimitedAdaptations?: boolean;
+  rechargeRequested?: boolean;
+  rechargeRequestedAt?: unknown;
+  revoked?: boolean;
+  revokedAt?: unknown;
+  expiresAt?: unknown;
+  replacedByToken?: string;
+  replacedFromToken?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface JobAdaptationExperienceDiff {
+  index: number;
+  role: string;
+  company: string;
+  beforeHighlights: string[];
+  afterHighlights: string[];
+  reason: string;
+}
+
+export interface JobAdaptationProposal {
+  proposedHeadline?: {
+    before: string;
+    after: string;
+    reason: string;
+  } | null;
+  proposedSummary?: {
+    before: string;
+    after: string;
+    reason: string;
+  } | null;
+  proposedSkills?: {
+    before: string[];
+    after: string[];
+    addedKeywords: string[];
+    reason: string;
+  } | null;
+  proposedExperiences: JobAdaptationExperienceDiff[];
+  coverLetter?: string;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+  adaptationSummary: string;
+}
+
+export interface AdaptedOfferDoc {
+  id: string;
+  userId: string;
+  cvKind: 'userCv' | 'privateLink';
+  cvId: string;
+  cvTitle: string;
+  jobTitle: string;
+  jobOfferText: string;
+  adaptationSummary: string;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+  coverLetter?: string;
+  appliedChangesCount: number;
+  createdAt?: unknown;
 }
 
 export interface UnlockedFileDoc {
@@ -186,4 +274,25 @@ export interface InterviewFeedback {
   feedback: string;
   improvedAnswer: string;
   keyTip: string;
+}
+
+export interface InterviewSessionDoc {
+  id: string;
+  userId: string;
+  cvTitle: string;
+  jobTitle: string;
+  jobOfferText: string;
+  questions: InterviewQuestion[];
+  createdAt?: unknown;
+}
+
+export interface PaymentOrderDoc {
+  id: string;
+  userId: string;
+  cvId: string;
+  offerId: string;
+  offerTitle: string;
+  priceLabel: string;
+  method: string;
+  createdAt?: unknown;
 }

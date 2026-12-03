@@ -13,13 +13,16 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
 import { AdminDashboard } from './components/AdminDashboard';
+import { ClientSpaceView } from './components/ClientSpaceView';
 import { CvWorkspace, DRAFT_STORAGE_KEY } from './components/CvWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeView } from './components/HomeView';
@@ -35,6 +38,7 @@ import { PrivateLinkView } from './components/PrivateLinkView';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import {
   BUILTIN_TEMPLATES,
+  DEFAULT_ADAPTATION_SETTINGS,
   DEFAULT_COMMERCE_SETTINGS,
   DEFAULT_HOME_SETTINGS,
   DEFAULT_OFFERS,
@@ -47,22 +51,35 @@ import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/
 import { sanitizeCvForFirestore } from './lib/exportCv';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
+  AdaptationSettings,
+  AdaptedOfferDoc,
   CommerceSettings,
   CvData,
   CvTemplate,
   HomeSettings,
+  InterviewSessionDoc,
+  JobAdaptationProposal,
   OfferItem,
+  PaymentOrderDoc,
+  PrivateLinkDoc,
   UserCvDoc,
 } from './types/cv';
 
-function getInitialRoute(): { privateToken: string | null; isAdminRoute: boolean } {
+function getInitialRoute(): {
+  privateToken: string | null;
+  isAdminRoute: boolean;
+  isClientSpaceRoute: boolean;
+} {
   const params = new URLSearchParams(window.location.search);
-  const cv = params.get('cv');
+  const cv = (params.get('cv') || '').trim();
   const adminParam = params.get('admin');
   const hashAdmin = window.location.hash === '#/admin';
+  const espaceParam = params.get('espace');
+  const hashEspace = window.location.hash === '#/espace';
   return {
-    privateToken: cv && cv.length >= 24 ? cv : null,
+    privateToken: cv.length > 0 ? cv : null,
     isAdminRoute: adminParam === '1' || hashAdmin,
+    isClientSpaceRoute: espaceParam === '1' || hashEspace,
   };
 }
 
@@ -114,8 +131,16 @@ function consumeRestoredWorkspaceSession(): RestoredWorkspaceDraft | null {
 export default function App() {
   const initialRoute = useMemo(() => getInitialRoute(), []);
   const restoredSession = useMemo(() => consumeRestoredWorkspaceSession(), []);
-  const [privateToken] = useState<string | null>(initialRoute.privateToken);
+  const [activePrivateToken, setActivePrivateToken] = useState<string | null>(
+    initialRoute.privateToken
+  );
+  const [privateLinkInitialTab, setPrivateLinkInitialTab] = useState<'edit' | 'design' | 'adapt'>(
+    'edit'
+  );
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(initialRoute.isAdminRoute);
+  const [clientSpaceOpen, setClientSpaceOpen] = useState<boolean>(
+    initialRoute.isClientSpaceRoute
+  );
 
   const [user, setUser] = useState<User | null>(null);
   const [authRedirectError, setAuthRedirectError] = useState<string>('');
@@ -126,9 +151,16 @@ export default function App() {
   const [commerceSettings, setCommerceSettings] = useState<CommerceSettings>(
     DEFAULT_COMMERCE_SETTINGS
   );
+  const [adaptationSettings, setAdaptationSettings] = useState<AdaptationSettings>(
+    DEFAULT_ADAPTATION_SETTINGS
+  );
   const [offers, setOffers] = useState<OfferItem[]>(DEFAULT_OFFERS);
   const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
+  const [ownedPrivateLinks, setOwnedPrivateLinks] = useState<PrivateLinkDoc[]>([]);
+  const [adaptedOffers, setAdaptedOffers] = useState<AdaptedOfferDoc[]>([]);
+  const [interviewSessions, setInterviewSessions] = useState<InterviewSessionDoc[]>([]);
+  const [orders, setOrders] = useState<PaymentOrderDoc[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>(
@@ -155,6 +187,7 @@ export default function App() {
   const [workspaceStepIndex, setWorkspaceStepIndex] = useState<number>(
     restoredSession?.stepIndex || 0
   );
+  const [workspaceOpenAdapt, setWorkspaceOpenAdapt] = useState<boolean>(false);
   const [workspaceSessionKey, setWorkspaceSessionKey] = useState<number>(0);
 
   // Modals & Menu
@@ -163,6 +196,7 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [accountModalMode, setAccountModalMode] = useState<'login' | 'register'>('login');
   const [shareOpen, setShareOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
 
@@ -250,6 +284,30 @@ export default function App() {
       () => {}
     );
 
+    const unsubAdaptations = onSnapshot(
+      doc(db, 'settings', 'adaptations'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<AdaptationSettings>;
+          setAdaptationSettings({
+            includedAdaptations:
+              typeof data.includedAdaptations === 'number'
+                ? data.includedAdaptations
+                : DEFAULT_ADAPTATION_SETTINGS.includedAdaptations,
+            rechargePriceAmount:
+              typeof data.rechargePriceAmount === 'number'
+                ? data.rechargePriceAmount
+                : DEFAULT_ADAPTATION_SETTINGS.rechargePriceAmount,
+            maxRecharges:
+              typeof data.maxRecharges === 'number'
+                ? data.maxRecharges
+                : DEFAULT_ADAPTATION_SETTINGS.maxRecharges,
+          });
+        }
+      },
+      () => {}
+    );
+
     const unsubOffers = onSnapshot(
       collection(db, 'offers'),
       (snap) => {
@@ -278,20 +336,25 @@ export default function App() {
     return () => {
       unsubSettings();
       unsubCommerce();
+      unsubAdaptations();
       unsubOffers();
       unsubTemplates();
     };
   }, []);
 
-  // Signed-in user's saved CVs
+  // Signed-in user's saved CVs, attached private links, adapted offers, interviews & orders
   useEffect(() => {
     if (!user) {
       setSavedCvs([]);
+      setOwnedPrivateLinks([]);
+      setAdaptedOffers([]);
+      setInterviewSessions([]);
+      setOrders([]);
       return;
     }
-    const q = query(collection(db, 'userCvs'), where('userId', '==', user.uid));
-    const unsub = onSnapshot(
-      q,
+
+    const unsubUserCvs = onSnapshot(
+      query(collection(db, 'userCvs'), where('userId', '==', user.uid)),
       (snap) => {
         const list = snap.docs.map((d) => ({
           ...(d.data() as Omit<UserCvDoc, 'id'>),
@@ -305,12 +368,104 @@ export default function App() {
           }
         }
       },
-      (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'userCvs');
-      }
+      () => {}
     );
-    return () => unsub();
+
+    const unsubOwnedLinks = onSnapshot(
+      query(collection(db, 'privateLinks'), where('ownerUid', '==', user.uid)),
+      (snap) => {
+        setOwnedPrivateLinks(snap.docs.map((d) => d.data() as PrivateLinkDoc));
+      },
+      () => {}
+    );
+
+    const unsubAdaptedOffers = onSnapshot(
+      query(
+        collection(db, 'users', user.uid, 'adaptedOffers'),
+        orderBy('createdAt', 'desc')
+      ),
+      (snap) => {
+        setAdaptedOffers(
+          snap.docs.map((d) => ({
+            ...(d.data() as Omit<AdaptedOfferDoc, 'id'>),
+            id: d.id,
+          }))
+        );
+      },
+      () => {}
+    );
+
+    const unsubInterviewSessions = onSnapshot(
+      query(
+        collection(db, 'users', user.uid, 'interviewSessions'),
+        orderBy('createdAt', 'desc')
+      ),
+      (snap) => {
+        setInterviewSessions(
+          snap.docs.map((d) => ({
+            ...(d.data() as Omit<InterviewSessionDoc, 'id'>),
+            id: d.id,
+          }))
+        );
+      },
+      () => {}
+    );
+
+    const unsubOrders = onSnapshot(
+      query(collection(db, 'orders'), where('userId', '==', user.uid)),
+      (snap) => {
+        setOrders(
+          snap.docs.map((d) => ({
+            ...(d.data() as Omit<PaymentOrderDoc, 'id'>),
+            id: d.id,
+          }))
+        );
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubUserCvs();
+      unsubOwnedLinks();
+      unsubAdaptedOffers();
+      unsubInterviewSessions();
+      unsubOrders();
+    };
   }, [user, workspaceSavedId]);
+
+  const handleRecordAdaptedOffer = async (info: {
+    cvKind: 'userCv' | 'privateLink';
+    cvId: string;
+    cvTitle: string;
+    jobOfferText: string;
+    proposal: JobAdaptationProposal;
+    appliedChangesCount: number;
+  }) => {
+    if (!user) return;
+    const rawOffer = info.jobOfferText.trim();
+    if (rawOffer.length < 10) return;
+    const firstLine = rawOffer.split('\n').map((s) => s.trim()).find(Boolean) || '';
+    const derivedJobTitle =
+      info.proposal.proposedHeadline?.after ||
+      (firstLine.length >= 3 ? firstLine : 'Offre adaptée');
+
+    await addDoc(collection(db, 'users', user.uid, 'adaptedOffers'), {
+      userId: user.uid,
+      cvKind: info.cvKind,
+      cvId: info.cvId.slice(0, 128),
+      cvTitle: (info.cvTitle || 'Mon CV').slice(0, 140),
+      jobTitle: derivedJobTitle.slice(0, 140),
+      jobOfferText: rawOffer.slice(0, 12000),
+      adaptationSummary: (info.proposal.adaptationSummary || '').slice(0, 1000),
+      matchedKeywords: (info.proposal.matchedKeywords || []).slice(0, 40),
+      missingKeywords: (info.proposal.missingKeywords || []).slice(0, 40),
+      ...(info.proposal.coverLetter
+        ? { coverLetter: info.proposal.coverLetter.slice(0, 15000) }
+        : {}),
+      appliedChangesCount: Math.max(0, Math.min(50, info.appliedChangesCount)),
+      createdAt: serverTimestamp(),
+    });
+  };
 
   const handleSaveUserCv = async (payload: {
     id?: string | null;
@@ -345,6 +500,10 @@ export default function App() {
         accentColor: payload.accentColor,
         status: 'locked',
         cvData: cleanCv,
+        adaptationsRemaining: adaptationSettings.includedAdaptations,
+        rechargesUsed: 0,
+        unlimitedAdaptations: false,
+        rechargeRequested: false,
         ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
         ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
         ...(payload.offerId ? { offerId: payload.offerId } : {}),
@@ -359,6 +518,8 @@ export default function App() {
 
   const handleDeleteSavedCv = async (id: string) => {
     try {
+      const logsSnap = await getDocs(collection(db, 'userCvs', id, 'adaptationLogs'));
+      await Promise.all(logsSnap.docs.map((d) => deleteDoc(d.ref)));
       await deleteDoc(doc(db, 'userCvs', id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `userCvs/${id}`);
@@ -378,6 +539,7 @@ export default function App() {
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
     setWorkspaceStepIndex(0);
+    setWorkspaceOpenAdapt(false);
     setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
@@ -394,18 +556,20 @@ export default function App() {
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
     setWorkspaceStepIndex(10);
+    setWorkspaceOpenAdapt(false);
     setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
 
-  const handleOpenSavedCv = (cvDoc: UserCvDoc) => {
+  const handleOpenSavedCv = (cvDoc: UserCvDoc, openAdapt = false) => {
     setSelectedTemplateId(cvDoc.templateId);
     setWorkspaceCvData(cvDoc.cvData);
     setWorkspaceSavedId(cvDoc.id);
     setWorkspaceUnlocked(cvDoc.status === 'unlocked');
     setWorkspaceCoverLetter(cvDoc.coverLetter || '');
     setWorkspaceAccentColor(cvDoc.accentColor);
-    setWorkspaceStepIndex(0);
+    setWorkspaceStepIndex(openAdapt ? 10 : 0);
+    setWorkspaceOpenAdapt(openAdapt);
     setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
   };
@@ -465,22 +629,42 @@ export default function App() {
   };
 
   // 1. PRIVATE LINK DIRECT ROUTE (?cv=token)
-  if (privateToken) {
+  if (activePrivateToken) {
     return (
       <ErrorBoundary>
         <PrivateLinkView
-          token={privateToken}
+          token={activePrivateToken}
           templates={allTemplates}
           commerce={commerceSettings}
+          adaptationSettings={adaptationSettings}
           user={user}
-          onOpenAccount={() => setAccountOpen(true)}
+          initialTab={privateLinkInitialTab}
+          onOpenAccount={(mode = 'login') => {
+            setAccountModalMode(mode);
+            setAccountOpen(true);
+          }}
+          onOpenClientSpace={() => {
+            setActivePrivateToken(null);
+            setClientSpaceOpen(true);
+          }}
+          onReturnHome={() => {
+            window.history.replaceState({}, '', window.location.pathname);
+            setActivePrivateToken(null);
+            setClientSpaceOpen(false);
+          }}
+          onAdaptationApplied={handleRecordAdaptedOffer}
         />
         <AccountModal
           open={accountOpen}
           user={user}
           savedCvs={savedCvs}
+          initialMode={accountModalMode}
           initialAuthError={authRedirectError}
           onClose={() => setAccountOpen(false)}
+          onOpenClientSpace={() => {
+            setActivePrivateToken(null);
+            setClientSpaceOpen(true);
+          }}
           onOpenSavedCv={handleOpenSavedCv}
           onDeleteSavedCv={handleDeleteSavedCv}
         />
@@ -502,6 +686,7 @@ export default function App() {
           publicAppUrl={effectivePublicUrl}
           settings={homeSettings}
           commerce={commerceSettings}
+          adaptationSettings={adaptationSettings}
           templates={allTemplates}
           offers={offers}
           onBackPublic={() => {
@@ -518,8 +703,54 @@ export default function App() {
     );
   }
 
+  // 3. CLIENT SPACE ROUTE (Mon espace)
+  if (clientSpaceOpen) {
+    return (
+      <ErrorBoundary>
+        <ClientSpaceView
+          user={user}
+          templates={allTemplates}
+          offers={offers}
+          commerce={commerceSettings}
+          adaptationSettings={adaptationSettings}
+          savedCvs={savedCvs}
+          ownedPrivateLinks={ownedPrivateLinks}
+          adaptedOffers={adaptedOffers}
+          interviewSessions={interviewSessions}
+          orders={orders}
+          onBackHome={() => {
+            if (window.location.hash === '#/espace') window.location.hash = '';
+            setClientSpaceOpen(false);
+          }}
+          onOpenSavedCv={(cvDoc, openAdapt) => {
+            setClientSpaceOpen(false);
+            handleOpenSavedCv(cvDoc, openAdapt);
+          }}
+          onOpenPrivateLink={(token, openAdapt) => {
+            setClientSpaceOpen(false);
+            setPrivateLinkInitialTab(openAdapt ? 'adapt' : 'edit');
+            setActivePrivateToken(token);
+          }}
+          onDeleteSavedCv={handleDeleteSavedCv}
+          onAccountDeleted={() => {
+            setClientSpaceOpen(false);
+            setWorkspaceOpen(false);
+          }}
+        />
+        <PwaUpdateBanner
+          visible={updateAvailable}
+          isUpdating={isUpdating}
+          onUpdate={handleApplyPwaUpdate}
+        />
+      </ErrorBoundary>
+    );
+  }
+
   const activeTemplate =
     allTemplates.find((t) => t.id === selectedTemplateId) || allTemplates[0];
+  const activeSavedCvDoc = workspaceSavedId
+    ? savedCvs.find((d) => d.id === workspaceSavedId) || null
+    : null;
 
   return (
     <ErrorBoundary>
@@ -558,11 +789,18 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setAccountOpen(true)}
+                onClick={() => {
+                  if (user) {
+                    setClientSpaceOpen(true);
+                  } else {
+                    setAccountModalMode('login');
+                    setAccountOpen(true);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[40px]"
               >
                 <UserIcon className="w-4 h-4 text-[#C9A24D]" />
-                <span className="hidden sm:inline">{user ? 'Mon compte' : 'Compte'}</span>
+                <span className="hidden sm:inline">{user ? 'Mon espace' : 'Compte'}</span>
               </button>
 
               <button
@@ -576,7 +814,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Always-visible links bar: Modèles, Tarifs, Importer mon CV, Aide */}
+          {/* Always-visible links bar: Modèles, Tarifs, Importer mon CV, Mon espace, Aide */}
           <nav className="max-w-[1200px] mx-auto px-4 pb-2 flex items-center gap-5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-1.5 text-xs font-semibold text-[#64748B]">
             <button
               type="button"
@@ -605,6 +843,13 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setClientSpaceOpen(true)}
+              className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
+            >
+              Mon espace
+            </button>
+            <button
+              type="button"
               onClick={() => setHelpOpen(true)}
               className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
             >
@@ -622,16 +867,23 @@ export default function App() {
             templates={allTemplates}
             offers={offers}
             commerce={commerceSettings}
+            adaptationSettings={adaptationSettings}
+            activeSavedCvDoc={activeSavedCvDoc}
             user={user}
             savedCvId={workspaceSavedId}
             initialUnlocked={workspaceUnlocked}
             initialCoverLetter={workspaceCoverLetter}
             initialAccentColor={workspaceAccentColor}
             initialStepIndex={workspaceStepIndex}
+            initialOpenAdapt={workspaceOpenAdapt}
             onBackHome={() => setWorkspaceOpen(false)}
             onOpenImport={() => setImportOpen(true)}
-            onOpenAccount={() => setAccountOpen(true)}
+            onOpenAccount={() => {
+              setAccountModalMode('login');
+              setAccountOpen(true);
+            }}
             onSaveUserCv={handleSaveUserCv}
+            onAdaptationApplied={handleRecordAdaptedOffer}
           />
         ) : (
           <HomeView
@@ -718,6 +970,17 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      setClientSpaceOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl bg-[#0F172A]/5 hover:bg-[#0F172A]/10 text-[#0F172A] font-semibold active:scale-[0.98] transition-all duration-200"
+                  >
+                    Mon espace client
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountModalMode('login');
                       setAccountOpen(true);
                       setMenuOpen(false);
                     }}
@@ -808,9 +1071,11 @@ export default function App() {
           open={accountOpen}
           user={user}
           savedCvs={savedCvs}
+          initialMode={accountModalMode}
           initialAuthError={authRedirectError}
           onClose={() => setAccountOpen(false)}
-          onOpenSavedCv={handleOpenSavedCv}
+          onOpenClientSpace={() => setClientSpaceOpen(true)}
+          onOpenSavedCv={(cvDoc) => handleOpenSavedCv(cvDoc)}
           onDeleteSavedCv={handleDeleteSavedCv}
         />
 

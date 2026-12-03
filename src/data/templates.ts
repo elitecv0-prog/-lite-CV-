@@ -1,4 +1,4 @@
-import { CommerceSettings, CvData, CvTemplate, HomeSettings, OfferItem } from '../types/cv';
+import { AdaptationSettings, CommerceSettings, CvData, CvTemplate, HomeSettings, OfferItem } from '../types/cv';
 import { PROFILES_GROUP_1 } from './profilesGroup1';
 import { PROFILES_GROUP_2 } from './profilesGroup2';
 import { PROFILES_GROUP_3 } from './profilesGroup3';
@@ -113,6 +113,12 @@ export const DEFAULT_HOME_SETTINGS: HomeSettings = {
       caption: 'Créez et exportez sur téléphone.',
     },
   ],
+};
+
+export const DEFAULT_ADAPTATION_SETTINGS: AdaptationSettings = {
+  includedAdaptations: 2,
+  rechargePriceAmount: 500,
+  maxRecharges: 3,
 };
 
 export const DEFAULT_COMMERCE_SETTINGS: CommerceSettings = {

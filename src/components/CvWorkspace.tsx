@@ -33,6 +33,7 @@ import {
 } from '../lib/languageUtils';
 import { buildWhatsAppUrl, getOfferPriceDisplay } from '../lib/pricing';
 import {
+  AdaptationSettings,
   AtsReport,
   CommerceSettings,
   CvData,
@@ -40,9 +41,13 @@ import {
   CvTemplate,
   InterviewFeedback,
   InterviewQuestion,
+  JobAdaptationProposal,
   OfferItem,
+  UserCvDoc,
 } from '../types/cv';
 import { CvRenderer } from './CvRenderer';
+import { JobAdaptationPanel } from './JobAdaptationPanel';
+import { PhotoCropModal, getTemplatePhotoShape } from './PhotoCropModal';
 
 export const DRAFT_STORAGE_KEY = 'elite_cv_draft_v1';
 
@@ -52,12 +57,15 @@ interface CvWorkspaceProps {
   templates: CvTemplate[];
   offers: OfferItem[];
   commerce: CommerceSettings;
+  adaptationSettings: AdaptationSettings;
+  activeSavedCvDoc?: UserCvDoc | null;
   user: User | null;
   savedCvId?: string | null;
   initialUnlocked?: boolean;
   initialCoverLetter?: string;
   initialAccentColor?: string;
   initialStepIndex?: number;
+  initialOpenAdapt?: boolean;
   onBackHome: () => void;
   onOpenImport: () => void;
   onOpenAccount: () => void;
@@ -71,6 +79,14 @@ interface CvWorkspaceProps {
     atsScore?: number;
     offerId?: string;
   }) => Promise<string | null>;
+  onAdaptationApplied?: (info: {
+    cvKind: 'userCv' | 'privateLink';
+    cvId: string;
+    cvTitle: string;
+    jobOfferText: string;
+    proposal: JobAdaptationProposal;
+    appliedChangesCount: number;
+  }) => Promise<void>;
 }
 
 const STEP_TITLES = [
@@ -101,16 +117,20 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   templates,
   offers,
   commerce,
+  adaptationSettings,
+  activeSavedCvDoc = null,
   user,
   savedCvId,
   initialUnlocked = false,
   initialCoverLetter = '',
   initialAccentColor,
   initialStepIndex = 0,
+  initialOpenAdapt = false,
   onBackHome,
   onOpenImport,
   onOpenAccount,
   onSaveUserCv,
+  onAdaptationApplied,
 }) => {
   const [cv, setCv] = useState<CvData>(initialCv);
   const [templateId, setTemplateId] = useState<string>(initialTemplate.id);
@@ -125,6 +145,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [languageRows, setLanguageRows] = useState<LanguageEntry[]>(() =>
     buildLanguageRowsFromCv(initialCv.languages)
   );
+  const [rawPhotoForCrop, setRawPhotoForCrop] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [saveNotice, setSaveNotice] = useState('');
@@ -141,15 +162,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [improveError, setImproveError] = useState<string>('');
 
   // AI & ATS Suite state (Step 11 / drawer)
-  const [showAiSuite, setShowAiSuite] = useState(false);
+  const [showAiSuite, setShowAiSuite] = useState(initialOpenAdapt);
   const [aiTab, setAiTab] = useState<AiSubTab>('adapt');
   const [jobOffer, setJobOffer] = useState('');
   const [coverLetter, setCoverLetter] = useState(initialCoverLetter);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
-  const [adaptSummary, setAdaptSummary] = useState('');
-  const [matchedKw, setMatchedKw] = useState<string[]>([]);
-  const [missingKw, setMissingKw] = useState<string[]>([]);
   const [atsReport, setAtsReport] = useState<AtsReport | null>(null);
   const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
   const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
@@ -250,23 +268,13 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const maxSide = 260;
-        const scale = Math.min(maxSide / img.width, maxSide / img.height, 1);
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          setCv((prev) => ({ ...prev, photoDataUrl: canvas.toDataURL('image/jpeg', 0.82) }));
-        }
-      };
-      img.src = String(reader.result || '');
+      if (reader.result) {
+        setRawPhotoForCrop(String(reader.result));
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -377,44 +385,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
     }
   };
 
-  const handleAdaptToOffer = async () => {
-    if (jobOffer.trim().length < 15) {
-      setAiError('Collez le texte de l’offre d’emploi (au moins quelques lignes).');
-      return;
-    }
-    setAiError('');
-    setAiLoading(true);
-    try {
-      const res = await fetch('/api/ai/adapt-cv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cvData: cv, jobOffer }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Adaptation impossible');
-      if (json.adaptedCv) {
-        setCv((prev) => ({
-          ...prev,
-          ...json.adaptedCv,
-          photoDataUrl: prev.photoDataUrl,
-          fontFamily: prev.fontFamily,
-          projects: prev.projects,
-          interests: prev.interests,
-        }));
-        if (Array.isArray(json.adaptedCv.languages)) {
-          setLanguageRows(buildLanguageRowsFromCv(json.adaptedCv.languages));
-        }
-      }
-      if (json.coverLetter) setCoverLetter(json.coverLetter);
-      setAdaptSummary(json.adaptationSummary || '');
-      setMatchedKw(Array.isArray(json.matchedKeywords) ? json.matchedKeywords : []);
-      setMissingKw(Array.isArray(json.missingKeywords) ? json.missingKeywords : []);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erreur lors de l’adaptation.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
+
 
   const handleComputeAts = async () => {
     setAiError('');
@@ -745,11 +716,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                      Photo (facultative)
+                      Photo (facultative — recadrage{' '}
+                      {getTemplatePhotoShape(activeTemplate.layout) === 'circle' ? 'rond' : 'carré'} selon le modèle)
                     </label>
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="cursor-pointer rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 shadow-2xs transition-all duration-200 min-h-[44px] inline-flex items-center">
-                        Choisir une photo
+                        {cv.photoDataUrl ? 'Changer la photo' : 'Choisir une photo'}
                         <input
                           type="file"
                           accept="image/*"
@@ -1648,8 +1620,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           Votre CV est débloqué sans filigrane !
                         </p>
                         <p className="text-xs text-emerald-800 mt-0.5">
-                          Téléchargez-le dès maintenant en PDF ou Word, et modifiez les couleurs à
-                          volonté.
+                          Modifiez librement toutes les rubriques, retéléchargez en PDF ou Word à
+                          volonté, ou adaptez ce CV à une offre d’emploi.
                         </p>
                       </div>
                       <div className="grid grid-cols-2 gap-2.5">
@@ -1672,6 +1644,21 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           Télécharger Word
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAiSuite(true);
+                          setAiTab('adapt');
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#C9A24D] bg-white px-4 py-2.5 text-xs font-bold text-[#0F172A] hover:bg-[#C9A24D]/12 transition-colors min-h-[42px]"
+                      >
+                        <Sparkles className="w-4 h-4 text-[#9A7420]" />
+                        Adapter à une offre d’emploi (
+                        {activeSavedCvDoc?.unlimitedAdaptations
+                          ? 'Illimité'
+                          : `${activeSavedCvDoc?.adaptationsRemaining ?? adaptationSettings.includedAdaptations} incluse(s)`}
+                        )
+                      </button>
                     </div>
                   ) : (
                     <>
@@ -1857,20 +1844,22 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           })}
                         </div>
 
-                        <div>
-                          <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                            Offre d’emploi ciblée (collez le texte de l’annonce)
-                          </label>
-                          <textarea
-                            rows={3}
-                            value={jobOffer}
-                            onChange={(e) => setJobOffer(e.target.value)}
-                            placeholder="Collez ici la description du poste, les missions et les compétences demandées..."
-                            className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
-                          />
-                        </div>
+                        {aiTab !== 'adapt' && (
+                          <div>
+                            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                              Offre d’emploi ciblée (collez le texte de l’annonce)
+                            </label>
+                            <textarea
+                              rows={3}
+                              value={jobOffer}
+                              onChange={(e) => setJobOffer(e.target.value)}
+                              placeholder="Collez ici la description du poste, les missions et les compétences demandées..."
+                              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200"
+                            />
+                          </div>
+                        )}
 
-                        {aiError && (
+                        {aiError && aiTab !== 'adapt' && (
                           <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
                             {aiError}
                           </p>
@@ -1878,39 +1867,60 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
                         {aiTab === 'adapt' && (
                           <div className="space-y-3">
-                            <button
-                              type="button"
-                              onClick={handleAdaptToOffer}
-                              disabled={aiLoading}
-                              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
-                            >
-                              {aiLoading ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
-                              ) : (
-                                <Sparkles className="w-4 h-4" />
-                              )}
-                              Adapter mon CV et générer la lettre de motivation
-                            </button>
-
-                            {adaptSummary && (
-                              <div className="rounded-xl border border-[#C9A24D]/55 bg-[#C9A24D]/10 p-3 space-y-2 text-xs">
-                                <p className="font-semibold text-[#0F172A]">{adaptSummary}</p>
-                                {matchedKw.length > 0 && (
-                                  <p className="text-[#0F172A]">
-                                    <strong>Mots-clés intégrés :</strong> {matchedKw.join(', ')}
-                                  </p>
-                                )}
-                                {missingKw.length > 0 && (
-                                  <p className="text-[#64748B]">
-                                    <strong>À envisager si applicable :</strong>{' '}
-                                    {missingKw.join(', ')}
-                                  </p>
-                                )}
-                              </div>
-                            )}
+                            <JobAdaptationPanel
+                              cvData={cv}
+                              cvTitle={cv.fullName ? `CV — ${cv.fullName}` : 'Mon CV Elite'}
+                              cvRef={{ kind: 'userCv', id: currentCvId }}
+                              quota={{
+                                adaptationsRemaining:
+                                  typeof activeSavedCvDoc?.adaptationsRemaining === 'number'
+                                    ? activeSavedCvDoc.adaptationsRemaining
+                                    : adaptationSettings.includedAdaptations,
+                                rechargesUsed:
+                                  typeof activeSavedCvDoc?.rechargesUsed === 'number'
+                                    ? activeSavedCvDoc.rechargesUsed
+                                    : 0,
+                                unlimitedAdaptations: Boolean(
+                                  activeSavedCvDoc?.unlimitedAdaptations
+                                ),
+                                rechargeRequested: Boolean(activeSavedCvDoc?.rechargeRequested),
+                              }}
+                              adaptationSettings={adaptationSettings}
+                              commerce={commerce}
+                              user={user}
+                              onRequireAuth={onOpenAccount}
+                              onEnsureUserCvId={() => handleSaveToAccount(true)}
+                              onAdaptationApplied={onAdaptationApplied}
+                              onApplyAcceptedChanges={async ({ cvPatch, coverLetter: nextLetter }) => {
+                                const mergedCv: CvData = {
+                                  ...cv,
+                                  ...cvPatch,
+                                  photoDataUrl: cv.photoDataUrl,
+                                  fontFamily: cv.fontFamily,
+                                  projects: cv.projects,
+                                  interests: cv.interests,
+                                };
+                                setCv(mergedCv);
+                                if (typeof nextLetter === 'string') setCoverLetter(nextLetter);
+                                if (currentCvId && user) {
+                                  await onSaveUserCv({
+                                    id: currentCvId,
+                                    title: mergedCv.fullName
+                                      ? `CV — ${mergedCv.fullName}`
+                                      : 'Mon CV Elite',
+                                    templateId,
+                                    accentColor,
+                                    cvData: sanitizeCvForFirestore(mergedCv),
+                                    coverLetter: nextLetter ?? coverLetter,
+                                    atsScore: atsReport?.overallScore,
+                                    offerId: chosenOffer?.id,
+                                  });
+                                }
+                              }}
+                            />
 
                             {coverLetter && (
-                              <div className="space-y-1.5">
+                              <div className="space-y-1.5 pt-2 border-t border-slate-100">
                                 <div className="flex items-center justify-between">
                                   <label className="text-xs font-bold text-[#0F172A]">
                                     Lettre de motivation générée
@@ -2222,6 +2232,18 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      {/* Interactive Photo Cropper Modal */}
+      <PhotoCropModal
+        open={Boolean(rawPhotoForCrop)}
+        imageSrc={rawPhotoForCrop || ''}
+        shape={getTemplatePhotoShape(activeTemplate.layout)}
+        onClose={() => setRawPhotoForCrop(null)}
+        onConfirm={(croppedDataUrl) => {
+          setCv((prev) => ({ ...prev, photoDataUrl: croppedDataUrl }));
+          setRawPhotoForCrop(null);
+        }}
+      />
     </div>
   );
 };

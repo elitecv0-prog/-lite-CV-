@@ -20,17 +20,47 @@ const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = 'gemini-4-hydrogen';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'elitecv0@gmail.com').trim().toLowerCase();
 
+interface FirebaseRestConfig {
+  projectId: string;
+  databaseId: string;
+}
+
+let cachedFirebaseRestConfig: FirebaseRestConfig | null | undefined;
+
+function getFirebaseRestConfig(): FirebaseRestConfig | null {
+  if (cachedFirebaseRestConfig !== undefined) return cachedFirebaseRestConfig;
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(configPath)) {
+      cachedFirebaseRestConfig = null;
+      return null;
+    }
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    const projectId = (raw.projectId || '').trim();
+    const databaseId = (raw.firestoreDatabaseId || '(default)').trim();
+    if (!projectId || projectId === 'remixed-project-id') {
+      cachedFirebaseRestConfig = null;
+      return null;
+    }
+    cachedFirebaseRestConfig = { projectId, databaseId };
+    return cachedFirebaseRestConfig;
+  } catch {
+    cachedFirebaseRestConfig = null;
+    return null;
+  }
+}
+
 function getFirebaseAdminApp(): FirebaseAdminApp | null {
   try {
     if (getApps().length > 0) {
       return getApp();
     }
-    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
-    const projectId = (raw.projectId || '').trim();
-    if (!projectId || projectId === 'remixed-project-id') return null;
-    return initializeApp({ projectId });
+    const cfg = getFirebaseRestConfig();
+    if (!cfg) return null;
+    return initializeApp({ projectId: cfg.projectId });
   } catch {
     return null;
   }
@@ -49,6 +79,124 @@ function getAiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function decodeFirestoreValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  const v = val as Record<string, unknown>;
+  if ('stringValue' in v) return String(v.stringValue ?? '');
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return String(v.timestampValue ?? '');
+  if ('arrayValue' in v) {
+    const arr = (v.arrayValue as { values?: unknown[] } | undefined)?.values;
+    return Array.isArray(arr) ? arr.map(decodeFirestoreValue) : [];
+  }
+  if ('mapValue' in v) {
+    const fields = (v.mapValue as { fields?: Record<string, unknown> } | undefined)?.fields;
+    if (!fields) return {};
+    const out: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function encodeFirestoreValue(val: unknown): Record<string, unknown> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (Number.isInteger(val)) return { integerValue: String(val) };
+    return { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map(encodeFirestoreValue) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, unknown> = {};
+    for (const [k, fv] of Object.entries(val as Record<string, unknown>)) {
+      if (fv !== undefined) {
+        fields[k] = encodeFirestoreValue(fv);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+async function firestoreGetDoc(
+  docPath: string,
+  bearerToken?: string
+): Promise<{
+  exists: boolean;
+  status: number;
+  data?: Record<string, unknown>;
+  updateTime?: string;
+}> {
+  const cfg = getFirebaseRestConfig();
+  if (!cfg) {
+    throw new Error('Configuration Firebase serveur indisponible.');
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/${docPath}`;
+  const headers: Record<string, string> = {};
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+  const resp = await fetch(url, { method: 'GET', headers });
+  if (resp.status === 404) {
+    return { exists: false, status: 404 };
+  }
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    const err = new Error(`Firestore GET failed (${resp.status}): ${errText}`) as Error & {
+      httpStatus?: number;
+    };
+    err.httpStatus = resp.status;
+    throw err;
+  }
+  const json = (await resp.json()) as {
+    fields?: Record<string, unknown>;
+    updateTime?: string;
+  };
+  const data: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(json.fields || {})) {
+    data[k] = decodeFirestoreValue(v);
+  }
+  return { exists: true, status: 200, data, updateTime: json.updateTime };
+}
+
+async function firestoreCommitWrites(
+  writes: unknown[],
+  bearerToken?: string
+): Promise<{ ok: boolean; status: number; errorText?: string }> {
+  const cfg = getFirebaseRestConfig();
+  if (!cfg) {
+    return { ok: false, status: 500, errorText: 'Configuration Firebase serveur indisponible.' };
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    cfg.projectId
+  )}/databases/${encodeURIComponent(cfg.databaseId)}/documents:commit`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (bearerToken) {
+    headers.Authorization = `Bearer ${bearerToken}`;
+  }
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ writes }),
+  });
+  if (!resp.ok) {
+    const errorText = await resp.text().catch(() => '');
+    return { ok: false, status: resp.status, errorText };
+  }
+  return { ok: true, status: 200 };
 }
 
 function toPublicHttpsUrl(rawUrl: string): string {
@@ -816,40 +964,601 @@ async function startServer() {
     }
   });
 
-  app.post('/api/ai/adapt-cv', async (req: Request, res: Response) => {
+  app.post('/api/ai/extract-job-offer', async (req: Request, res: Response) => {
     try {
-      const { cvData, jobOffer } = req.body as {
-        cvData?: Record<string, unknown>;
-        jobOffer?: string;
+      const { fileName, mimeType, base64Data } = req.body as {
+        fileName?: string;
+        mimeType?: string;
+        base64Data?: string;
       };
-      if (!cvData || !jobOffer || jobOffer.trim().length < 15) {
-        res.status(400).json({ error: 'Veuillez fournir votre CV et le texte de l’offre d’emploi.' });
+
+      if (!base64Data || typeof base64Data !== 'string') {
+        res.status(400).json({ error: 'Aucun fichier d’offre d’emploi fourni.' });
+        return;
+      }
+
+      const lowerName = (fileName || '').toLowerCase();
+      const isLegacyDoc =
+        (lowerName.endsWith('.doc') && !lowerName.endsWith('.docx')) ||
+        mimeType === 'application/msword';
+
+      if (isLegacyDoc) {
+        res.status(400).json({
+          error:
+            'L’ancien format Word (.doc) n’est pas supporté directement. Enregistrez l’offre en .docx ou PDF, ou collez son texte.',
+        });
+        return;
+      }
+
+      const isDocx =
+        lowerName.endsWith('.docx') ||
+        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+      if (isDocx) {
+        const text = await extractDocxFullText(Buffer.from(base64Data, 'base64'));
+        if (text.replace(/\s+/g, '').length < 15) {
+          res.status(422).json({
+            error: 'Ce fichier Word ne contient pas assez de texte lisible pour l’offre d’emploi.',
+          });
+          return;
+        }
+        res.json({ jobOfferText: text.slice(0, 20000) });
+        return;
+      }
+
+      if (lowerName.endsWith('.txt') || mimeType === 'text/plain') {
+        const text = Buffer.from(base64Data, 'base64').toString('utf8').trim();
+        if (text.replace(/\s+/g, '').length < 15) {
+          res.status(422).json({
+            error: 'Ce fichier texte est vide ou trop court pour décrire une offre d’emploi.',
+          });
+          return;
+        }
+        res.json({ jobOfferText: text.slice(0, 20000) });
+        return;
+      }
+
+      const resolvedMime =
+        mimeType ||
+        (lowerName.endsWith('.pdf')
+          ? 'application/pdf'
+          : lowerName.endsWith('.png')
+          ? 'image/png'
+          : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : lowerName.endsWith('.webp')
+          ? 'image/webp'
+          : '');
+
+      if (resolvedMime !== 'application/pdf' && !resolvedMime.startsWith('image/')) {
+        res.status(400).json({
+          error: 'Format non supporté. Importez un PDF, Word (.docx), texte (.txt) ou image (JPG/PNG).',
+        });
         return;
       }
 
       const ai = getAiClient();
       const response = await ai.models.generateContent({
         model: MODEL_NAME,
-        contents: `CV actuel du candidat (JSON):\n${JSON.stringify(cvData)}\n\nOffre d'emploi ciblée:\n${jobOffer.slice(0, 12000)}`,
+        contents: {
+          parts: [
+            { inlineData: { mimeType: resolvedMime, data: base64Data } },
+            {
+              text: `Extrais fidèlement tout le texte de cette offre d’emploi (${fileName || 'offre'}) sans rien inventer ni résumer abusivement. Si le document est flou ou illisible, mets readable=false.`,
+            },
+          ],
+        },
         config: {
           systemInstruction:
-            "Tu es un coach carrière senior. Adapte le CV à l'offre d'emploi sans jamais inventer de faux diplômes ou fausses expériences : reformule le titre, le résumé professionnel, réordonne les compétences par pertinence, mets en valeur les mots-clés de l'offre dans les réalisations existantes, puis rédige une lettre de motivation percutante et structurée dans la langue de l'offre (français par défaut). Réponds en JSON strict.",
+            'Tu es un transcripteur strict d’offres d’emploi. Recopie fidèlement l’intitulé du poste, les missions, le profil recherché et les compétences demandées sans rien inventer.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              adaptedCv: cvDataSchema,
+              readable: { type: Type.BOOLEAN },
+              unreadableReason: { type: Type.STRING, nullable: true },
+              jobOfferText: { type: Type.STRING },
+            },
+            required: ['readable', 'jobOfferText'],
+          },
+          seed: 0,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim()) as {
+        readable?: boolean;
+        unreadableReason?: string | null;
+        jobOfferText?: string;
+      };
+      const cleanText = (parsed.jobOfferText || '').trim();
+      if (parsed.readable === false || cleanText.replace(/\s+/g, '').length < 15) {
+        res.status(422).json({
+          error:
+            cleanNullableString(parsed.unreadableReason) ||
+            'Impossible de lire le texte de cette offre d’emploi.',
+        });
+        return;
+      }
+
+      res.json({ jobOfferText: cleanText.slice(0, 20000) });
+    } catch (error) {
+      console.error('Erreur extract-job-offer:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur lors de la lecture de l’offre.',
+      });
+    }
+  });
+
+  app.post('/api/ai/adapt-cv', async (req: Request, res: Response) => {
+    try {
+      const { cvData, jobOffer, cvRef } = req.body as {
+        cvData?: Partial<CvData>;
+        jobOffer?: string;
+        cvRef?: { kind?: string; id?: string };
+      };
+
+      if (!cvData || !jobOffer || jobOffer.trim().length < 15) {
+        res.status(400).json({
+          error: 'Veuillez fournir votre CV et le texte complet de l’offre d’emploi.',
+        });
+        return;
+      }
+
+      if (
+        !cvRef ||
+        (cvRef.kind !== 'privateLink' && cvRef.kind !== 'userCv') ||
+        typeof cvRef.id !== 'string'
+      ) {
+        res.status(400).json({
+          error: 'Référence du CV requise pour vérifier votre quota d’adaptations.',
+        });
+        return;
+      }
+
+      const targetKind = cvRef.kind;
+      const targetId = cvRef.id.trim();
+      const collectionName = targetKind === 'privateLink' ? 'privateLinks' : 'userCvs';
+
+      if (targetKind === 'privateLink' && !/^[a-zA-Z0-9_-]{12,128}$/.test(targetId)) {
+        res.status(400).json({ error: 'Jeton de lien privé invalide.' });
+        return;
+      }
+      if (targetKind === 'userCv' && !/^[a-zA-Z0-9_-]{1,128}$/.test(targetId)) {
+        res.status(400).json({ error: 'Identifiant de CV invalide.' });
+        return;
+      }
+
+      let idToken = '';
+      let callerUid = '';
+
+      if (targetKind === 'userCv') {
+        const authHeader = req.headers.authorization || '';
+        idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        if (!idToken) {
+          res.status(401).json({
+            error: 'Connexion requise pour utiliser vos adaptations incluses.',
+          });
+          return;
+        }
+        const adminApp = getFirebaseAdminApp();
+        if (!adminApp) {
+          res.status(500).json({ error: 'Configuration Firebase serveur indisponible.' });
+          return;
+        }
+        try {
+          const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+          callerUid = decoded.uid;
+        } catch {
+          res.status(401).json({
+            error: 'Session expirée ou invalide. Reconnectez-vous puis réessayez.',
+          });
+          return;
+        }
+      }
+
+      // Fetch live adaptation settings + CV document quota state
+      let defaultIncluded = 2;
+      let defaultMaxRecharges = 3;
+      let defaultRechargePrice = 500;
+      try {
+        const settingsSnap = await firestoreGetDoc('settings/adaptations');
+        if (settingsSnap.exists && settingsSnap.data) {
+          if (typeof settingsSnap.data.includedAdaptations === 'number') {
+            defaultIncluded = settingsSnap.data.includedAdaptations;
+          }
+          if (typeof settingsSnap.data.maxRecharges === 'number') {
+            defaultMaxRecharges = settingsSnap.data.maxRecharges;
+          }
+          if (typeof settingsSnap.data.rechargePriceAmount === 'number') {
+            defaultRechargePrice = settingsSnap.data.rechargePriceAmount;
+          }
+        }
+      } catch {
+        // Use defaults if settings/adaptations hasn't been created yet
+      }
+
+      const loadAuthoritativeDoc = async () => {
+        let snap: Awaited<ReturnType<typeof firestoreGetDoc>>;
+        try {
+          snap = await firestoreGetDoc(
+            `${collectionName}/${encodeURIComponent(targetId)}`,
+            targetKind === 'userCv' ? idToken : undefined
+          );
+        } catch (err) {
+          const httpStatus =
+            typeof err === 'object' && err !== null && 'httpStatus' in err
+              ? Number((err as { httpStatus?: unknown }).httpStatus)
+              : 0;
+          if (targetKind === 'privateLink' && httpStatus === 403) {
+            return {
+              forbidden:
+                'Ce lien n’est plus valide. Contactez votre conseiller sur WhatsApp.' as const,
+            };
+          }
+          throw err;
+        }
+        if (!snap.exists || !snap.data) {
+          return { notFound: true as const };
+        }
+        if (targetKind === 'userCv' && String(snap.data.userId || '') !== callerUid) {
+          return { forbidden: 'Accès refusé à ce CV.' as const };
+        }
+        if (targetKind === 'privateLink') {
+          const isRevoked = snap.data.revoked === true;
+          const expiresRaw = snap.data.expiresAt;
+          const expiresMs =
+            typeof expiresRaw === 'string' && expiresRaw.trim() ? Date.parse(expiresRaw) : NaN;
+          const isExpired = Number.isFinite(expiresMs) && expiresMs <= Date.now();
+          if (isRevoked || isExpired) {
+            return {
+              forbidden:
+                'Ce lien n’est plus valide. Contactez votre conseiller sur WhatsApp.' as const,
+            };
+          }
+          if (snap.data.status !== 'unlocked') {
+            return { forbidden: 'Débloquez d’abord ce CV avant d’adapter à une offre.' as const };
+          }
+        }
+        const unlimited = snap.data.unlimitedAdaptations === true;
+        const remaining =
+          typeof snap.data.adaptationsRemaining === 'number'
+            ? snap.data.adaptationsRemaining
+            : defaultIncluded;
+        const rechargesUsed =
+          typeof snap.data.rechargesUsed === 'number' ? snap.data.rechargesUsed : 0;
+        return {
+          notFound: false as const,
+          updateTime: snap.updateTime,
+          unlimited,
+          remaining,
+          rechargesUsed,
+        };
+      };
+
+      const initialDoc = await loadAuthoritativeDoc();
+      if ('notFound' in initialDoc && initialDoc.notFound) {
+        res.status(404).json({ error: 'CV introuvable.' });
+        return;
+      }
+      if ('forbidden' in initialDoc && initialDoc.forbidden) {
+        res.status(403).json({ error: initialDoc.forbidden });
+        return;
+      }
+
+      if (!initialDoc.unlimited && initialDoc.remaining < 1) {
+        res.status(403).json({
+          error:
+            initialDoc.rechargesUsed >= defaultMaxRecharges
+              ? 'Limite de recharges atteinte pour ce CV. Contactez l’assistance.'
+              : `Vos adaptations incluses sont utilisées. Rechargez pour ${defaultRechargePrice}.`,
+          quotaExhausted: true,
+          limitReached: initialDoc.rechargesUsed >= defaultMaxRecharges,
+          adaptationsRemaining: 0,
+          rechargesUsed: initialDoc.rechargesUsed,
+        });
+        return;
+      }
+
+      const inputHeadline = cleanNullableString(cvData.headline);
+      const inputSummary = cleanNullableString(cvData.summary);
+      const inputSkills = cleanStringArray(cvData.skills);
+      const inputExperiences = Array.isArray(cvData.experiences)
+        ? cvData.experiences.map((exp) => ({
+            role: cleanNullableString(exp?.role),
+            company: cleanNullableString(exp?.company),
+            period: cleanNullableString(exp?.period),
+            location: cleanNullableString(exp?.location),
+            highlights: cleanStringArray(exp?.highlights),
+          }))
+        : [];
+
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `CV réel du candidat (JSON):\n${JSON.stringify(cvData)}\n\nOffre d'emploi ciblée:\n${jobOffer.slice(0, 12000)}`,
+        config: {
+          systemInstruction: [
+            'Tu es un coach carrière senior expert ATS. Propose une adaptation ciblée du CV à l’offre d’emploi fournie, en proposant des modifications précises que le candidat validera une par une.',
+            'RÈGLE ABSOLUE D’HONNÊTETÉ :',
+            '- Travaille UNIQUEMENT à partir des informations réelles présentes dans le CV du candidat.',
+            '- N’invente JAMAIS aucune expérience, entreprise, poste, date, diplôme, certification, réalisation chiffrée ou compétence absente du CV réel.',
+            '- Pour « proposedHeadline » : propose une reformulation fidèle du poste visé si pertinent (sans inventer de titre mensonger), sinon null.',
+            '- Pour « proposedSummary » : reformule le résumé existant pour mettre en avant les atouts réels en lien avec l’offre (s’il n’y a pas de résumé mais des expériences réelles, tu peux synthétiser uniquement ces expériences réelles).',
+            '- Pour « proposedSkills » : réorganise d’abord les compétences existantes par ordre de pertinence pour l’offre, et n’ajoute un mot-clé de l’offre (« addedKeywords ») QUE s’il est clairement prouvé par les expériences, diplômes ou projets réels du candidat (ex : reformuler un terme équivalent utilisé dans ses missions).',
+            '- Pour « proposedExperiences » : pour les expériences existantes (index 0..N-1) où c’est pertinent, propose une reformulation des réalisations (« afterHighlights ») mettant en valeur les mots-clés de l’offre à partir des faits réels de cette expérience. Garde exactement les mêmes faits.',
+            '- Mets dans « missingKeywords » les exigences de l’offre absentes du parcours du candidat (pour l’informer sans jamais les rajouter de force dans le CV).',
+            '- Rédige « coverLetter » dans la langue de l’offre (français par défaut), ancrée exclusivement dans le vrai parcours du candidat.',
+            'Réponds uniquement en JSON strict.',
+          ].join('\n'),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              proposedHeadline: {
+                type: Type.OBJECT,
+                nullable: true,
+                properties: {
+                  after: { type: Type.STRING },
+                  reason: { type: Type.STRING },
+                },
+              },
+              proposedSummary: {
+                type: Type.OBJECT,
+                nullable: true,
+                properties: {
+                  after: { type: Type.STRING },
+                  reason: { type: Type.STRING },
+                },
+              },
+              proposedSkills: {
+                type: Type.OBJECT,
+                nullable: true,
+                properties: {
+                  after: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  addedKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  reason: { type: Type.STRING },
+                },
+              },
+              proposedExperiences: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    index: { type: Type.INTEGER },
+                    afterHighlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    reason: { type: Type.STRING },
+                  },
+                },
+              },
               coverLetter: { type: Type.STRING },
               matchedKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
               missingKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
               adaptationSummary: { type: Type.STRING },
             },
+            required: [
+              'proposedExperiences',
+              'coverLetter',
+              'matchedKeywords',
+              'missingKeywords',
+              'adaptationSummary',
+            ],
           },
+          seed: 0,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 
-      const result = JSON.parse((response.text || '{}').trim());
-      res.json(result);
+      const rawResult = JSON.parse((response.text || '{}').trim()) as {
+        proposedHeadline?: { after?: string; reason?: string } | null;
+        proposedSummary?: { after?: string; reason?: string } | null;
+        proposedSkills?: {
+          after?: string[];
+          addedKeywords?: string[];
+          reason?: string;
+        } | null;
+        proposedExperiences?: {
+          index?: number;
+          afterHighlights?: string[];
+          reason?: string;
+        }[];
+        coverLetter?: string;
+        matchedKeywords?: string[];
+        missingKeywords?: string[];
+        adaptationSummary?: string;
+      };
+
+      const nextHeadline = cleanNullableString(rawResult.proposedHeadline?.after);
+      const proposedHeadline =
+        nextHeadline && nextHeadline !== inputHeadline
+          ? {
+              before: inputHeadline,
+              after: nextHeadline,
+              reason:
+                cleanNullableString(rawResult.proposedHeadline?.reason) ||
+                'Intitulé aligné sur le vocabulaire de l’offre',
+            }
+          : null;
+
+      const nextSummary = cleanNullableString(rawResult.proposedSummary?.after);
+      const proposedSummary =
+        nextSummary && nextSummary !== inputSummary
+          ? {
+              before: inputSummary,
+              after: nextSummary,
+              reason:
+                cleanNullableString(rawResult.proposedSummary?.reason) ||
+                'Résumé reformulé pour valoriser vos points forts face à l’offre',
+            }
+          : null;
+
+      const nextSkills = cleanStringArray(rawResult.proposedSkills?.after);
+      const skillsChanged =
+        nextSkills.length > 0 && JSON.stringify(nextSkills) !== JSON.stringify(inputSkills);
+      const proposedSkills = skillsChanged
+        ? {
+            before: inputSkills,
+            after: nextSkills,
+            addedKeywords: cleanStringArray(rawResult.proposedSkills?.addedKeywords),
+            reason:
+              cleanNullableString(rawResult.proposedSkills?.reason) ||
+              'Compétences réordonnées selon les priorités de l’offre',
+          }
+        : null;
+
+      const seenExpIdx = new Set<number>();
+      const proposedExperiences = Array.isArray(rawResult.proposedExperiences)
+        ? rawResult.proposedExperiences
+            .map((item) => {
+              const idx = typeof item?.index === 'number' ? item.index : -1;
+              if (idx < 0 || idx >= inputExperiences.length || seenExpIdx.has(idx)) return null;
+              seenExpIdx.add(idx);
+              const orig = inputExperiences[idx];
+              const afterHighlights = cleanStringArray(item?.afterHighlights);
+              if (
+                afterHighlights.length === 0 ||
+                JSON.stringify(afterHighlights) === JSON.stringify(orig.highlights)
+              ) {
+                return null;
+              }
+              return {
+                index: idx,
+                role: orig.role,
+                company: orig.company,
+                beforeHighlights: orig.highlights,
+                afterHighlights,
+                reason:
+                  cleanNullableString(item?.reason) ||
+                  'Réalisations reformulées avec les mots-clés de l’offre',
+              };
+            })
+            .filter(Boolean)
+        : [];
+
+      const proposal = {
+        proposedHeadline,
+        proposedSummary,
+        proposedSkills,
+        proposedExperiences,
+        coverLetter: cleanNullableString(rawResult.coverLetter),
+        matchedKeywords: cleanStringArray(rawResult.matchedKeywords),
+        missingKeywords: cleanStringArray(rawResult.missingKeywords),
+        adaptationSummary:
+          cleanNullableString(rawResult.adaptationSummary) ||
+          'Voici les ajustements proposés à partir de votre vrai parcours.',
+      };
+
+      // Atomically decrement remaining adaptations & record dated log entry in Firestore
+      const cfg = getFirebaseRestConfig();
+      if (!cfg) {
+        res.status(500).json({ error: 'Configuration Firebase serveur indisponible.' });
+        return;
+      }
+
+      const fullDocName = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/${collectionName}/${targetId}`;
+      let finalRemaining = initialDoc.remaining;
+
+      const commitAttempt = async (
+        snapshotInfo: {
+          updateTime?: string;
+          unlimited: boolean;
+          remaining: number;
+          rechargesUsed: number;
+        }
+      ) => {
+        const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const logName = `${fullDocName}/adaptationLogs/${logId}`;
+        const writes: unknown[] = [];
+
+        if (!snapshotInfo.unlimited) {
+          const nextRemaining = snapshotInfo.remaining - 1;
+          writes.push({
+            update: {
+              name: fullDocName,
+              fields: {
+                adaptationsRemaining: encodeFirestoreValue(nextRemaining),
+              },
+            },
+            updateMask: {
+              fieldPaths: ['adaptationsRemaining'],
+            },
+            ...(snapshotInfo.updateTime
+              ? { currentDocument: { updateTime: snapshotInfo.updateTime } }
+              : {}),
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+          writes.push({
+            update: {
+              name: logName,
+              fields: {
+                action: encodeFirestoreValue('client_adapt'),
+                delta: encodeFirestoreValue(-1),
+                balanceAfter: encodeFirestoreValue(nextRemaining),
+                note: encodeFirestoreValue('Adaptation du CV à une offre d’emploi'),
+                ...(callerUid ? { userId: encodeFirestoreValue(callerUid) } : {}),
+              },
+            },
+            currentDocument: { exists: false },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+          finalRemaining = nextRemaining;
+        } else {
+          writes.push({
+            update: {
+              name: logName,
+              fields: {
+                action: encodeFirestoreValue('client_adapt'),
+                delta: encodeFirestoreValue(0),
+                balanceAfter: encodeFirestoreValue(-1),
+                note: encodeFirestoreValue('Adaptation du CV à une offre (déblocage exceptionnel)'),
+                ...(callerUid ? { userId: encodeFirestoreValue(callerUid) } : {}),
+              },
+            },
+            currentDocument: { exists: false },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+          finalRemaining = snapshotInfo.remaining;
+        }
+
+        return firestoreCommitWrites(writes, targetKind === 'userCv' ? idToken : undefined);
+      };
+
+      let commitRes = await commitAttempt(initialDoc);
+      if (!commitRes.ok && (commitRes.status === 409 || commitRes.status === 412)) {
+        const freshDoc = await loadAuthoritativeDoc();
+        if (!('notFound' in freshDoc && freshDoc.notFound) && !('forbidden' in freshDoc && freshDoc.forbidden)) {
+          if (!freshDoc.unlimited && freshDoc.remaining < 1) {
+            res.status(403).json({
+              error: `Vos adaptations incluses sont utilisées. Rechargez pour ${defaultRechargePrice}.`,
+              quotaExhausted: true,
+              adaptationsRemaining: 0,
+              rechargesUsed: freshDoc.rechargesUsed,
+            });
+            return;
+          }
+          commitRes = await commitAttempt(freshDoc);
+        }
+      }
+
+      if (!commitRes.ok) {
+        console.error('Firestore quota commit failed:', commitRes.status, commitRes.errorText);
+        res.status(commitRes.status === 403 ? 403 : 500).json({
+          error:
+            commitRes.status === 403
+              ? 'Quota insuffisant ou accès refusé pour ce CV.'
+              : 'Impossible de valider votre quota d’adaptation. Réessayez.',
+        });
+        return;
+      }
+
+      res.json({
+        proposal,
+        quota: {
+          adaptationsRemaining: finalRemaining,
+          rechargesUsed: initialDoc.rechargesUsed,
+          unlimitedAdaptations: initialDoc.unlimited,
+        },
+      });
     } catch (error) {
       console.error('Erreur adapt-cv:', error);
       res.status(500).json({

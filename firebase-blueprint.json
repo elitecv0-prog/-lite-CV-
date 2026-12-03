@@ -91,6 +91,35 @@
       },
       "required": ["uid", "email", "createdAt"]
     },
+    "AdaptationSettings": {
+      "title": "AdaptationSettings",
+      "description": "Paramètres globaux des adaptations à l'offre et des recharges gérés par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "includedAdaptations": { "type": "number" },
+        "rechargePriceAmount": { "type": "number" },
+        "maxRecharges": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["includedAdaptations", "rechargePriceAmount", "maxRecharges", "updatedAt"]
+    },
+    "AdaptationLog": {
+      "title": "AdaptationLog",
+      "description": "Entrée d'historique horodatée des ajouts, retraits, demandes de recharge et adaptations utilisées.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["admin_add", "admin_remove", "admin_unlimited", "client_adapt", "client_recharge_request"]
+        },
+        "delta": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "delta", "balanceAfter", "note", "createdAt"]
+    },
     "UserCv": {
       "title": "UserCv",
       "description": "CV créé ou sauvegardé par un utilisateur connecté.",
@@ -105,6 +134,11 @@
         "cvData": { "type": "object" },
         "coverLetter": { "type": "string", "maxLength": 15000 },
         "atsScore": { "type": "number" },
+        "adaptationsRemaining": { "type": "number" },
+        "rechargesUsed": { "type": "number" },
+        "unlimitedAdaptations": { "type": "boolean" },
+        "rechargeRequested": { "type": "boolean" },
+        "rechargeRequestedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -115,7 +149,7 @@
       "description": "Lien privé unique non devinable généré par l'administrateur pour un CV client.",
       "type": "object",
       "properties": {
-        "token": { "type": "string", "minLength": 24, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "token": { "type": "string", "minLength": 12, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "clientName": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 140 },
         "status": { "type": "string", "enum": ["locked", "unlocked"] },
@@ -124,15 +158,61 @@
         "offerLabel": { "type": "string", "maxLength": 80 },
         "priceLabel": { "type": "string", "maxLength": 40 },
         "cvData": { "type": "object" },
+        "coverLetter": { "type": "string", "maxLength": 15000 },
         "hasPdfFile": { "type": "boolean" },
         "hasWordFile": { "type": "boolean" },
         "pdfFileName": { "type": "string", "maxLength": 140 },
         "wordFileName": { "type": "string", "maxLength": 140 },
         "ownerUid": { "type": "string", "maxLength": 128 },
+        "clientEditedAt": { "type": "string", "format": "date-time" },
+        "adaptationsRemaining": { "type": "number" },
+        "rechargesUsed": { "type": "number" },
+        "unlimitedAdaptations": { "type": "boolean" },
+        "rechargeRequested": { "type": "boolean" },
+        "rechargeRequestedAt": { "type": "string", "format": "date-time" },
+        "revoked": { "type": "boolean" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "replacedByToken": { "type": "string", "maxLength": 128 },
+        "replacedFromToken": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["token", "clientName", "title", "status", "templateId", "accentColor", "cvData", "createdAt", "updatedAt"]
+    },
+    "AdaptedOffer": {
+      "title": "AdaptedOffer",
+      "description": "Offre d'emploi sauvegardée après adaptation du CV dans l'espace client.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cvKind": { "type": "string", "enum": ["userCv", "privateLink"] },
+        "cvId": { "type": "string", "maxLength": 128 },
+        "cvTitle": { "type": "string", "maxLength": 140 },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "jobOfferText": { "type": "string", "maxLength": 12000 },
+        "adaptationSummary": { "type": "string", "maxLength": 1000 },
+        "matchedKeywords": { "type": "array", "description": "Mots-clés présents" },
+        "missingKeywords": { "type": "array", "description": "Mots-clés manquants" },
+        "coverLetter": { "type": "string", "maxLength": 15000 },
+        "appliedChangesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cvKind", "cvId", "cvTitle", "jobTitle", "jobOfferText", "createdAt"]
+    },
+    "InterviewSession": {
+      "title": "InterviewSession",
+      "description": "Session d'entraînement aux entretiens sauvegardée pour le client.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "cvTitle": { "type": "string", "maxLength": 140 },
+        "jobTitle": { "type": "string", "maxLength": 140 },
+        "jobOfferText": { "type": "string", "maxLength": 12000 },
+        "questions": { "type": "array", "description": "Questions générées" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "cvTitle", "jobTitle", "jobOfferText", "questions", "createdAt"]
     },
     "UnlockedFile": {
       "title": "UnlockedFile",
@@ -167,7 +247,7 @@
   "firestore": {
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/HomeSettings" },
-      "description": "Réglages globaux de l'accueil (home) et des devises/paiement (commerce)."
+      "description": "Réglages globaux de l'accueil (home), des devises/paiement (commerce) et des quotas d'adaptation (adaptations)."
     },
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },
@@ -189,6 +269,18 @@
       "schema": { "$ref": "#/entities/UserCv" },
       "description": "CV sauvegardés par les clients connectés."
     },
+    "/userCvs/{cvId}/adaptationLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdaptationLog" },
+      "description": "Historique des adaptations et recharges du CV utilisateur."
+    },
+    "/users/{userId}/adaptedOffers/{offerId}": {
+      "schema": { "$ref": "#/entities/AdaptedOffer" },
+      "description": "Offres adaptées sauvegardées dans l'espace client."
+    },
+    "/users/{userId}/interviewSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/InterviewSession" },
+      "description": "Sessions d'entraînement aux entretiens de l'espace client."
+    },
     "/privateLinks/{token}": {
       "schema": { "$ref": "#/entities/PrivateLink" },
       "description": "Liens privés générés par l'admin pour chaque client."
@@ -196,6 +288,10 @@
     "/privateLinks/{token}/unlockedFiles/{fileType}": {
       "schema": { "$ref": "#/entities/UnlockedFile" },
       "description": "Fichiers PDF et Word téléchargeables uniquement après déverrouillage admin."
+    },
+    "/privateLinks/{token}/adaptationLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdaptationLog" },
+      "description": "Historique des adaptations et recharges du lien privé."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PaymentOrder" },
