@@ -152,7 +152,7 @@ service cloud.firestore {
 
     function isValidOffer(data) {
       return data.keys().hasAll(['title', 'priceLabel', 'priceAmount', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'offerKind', 'sortOrder', 'updatedAt'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
@@ -161,6 +161,7 @@ service cloud.firestore {
         && data.active is bool
         && (!('includeWord' in data) || data.includeWord is bool)
         && (!('includeCoverLetter' in data) || data.includeCoverLetter is bool)
+        && (!('offerKind' in data) || data.offerKind in ['cv', 'cover_letter', 'pack', 'other'])
         && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
         && data.updatedAt == request.time;
     }
@@ -195,7 +196,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'title', 'templateId', 'accentColor', 'status', 'cvData', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'userId', 'title', 'templateId', 'accentColor', 'status', 'offerId',
-          'cvData', 'coverLetter', 'atsScore',
+          'cvData', 'coverLetter', 'coverLetterLayout', 'atsScore',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
           'userEmail', 'countedInStats',
           'createdAt', 'updatedAt'
@@ -208,6 +209,7 @@ service cloud.firestore {
         && (!('offerId' in data) || (data.offerId is string && data.offerId.size() <= 64))
         && data.cvData is map
         && (!('coverLetter' in data) || (data.coverLetter is string && data.coverLetter.size() <= 15000))
+        && (!('coverLetterLayout' in data) || data.coverLetterLayout in ['classic', 'modern-header', 'sidebar-accent', 'executive-framed'])
         && (!('atsScore' in data) || (data.atsScore is number && data.atsScore >= 0 && data.atsScore <= 100))
         && (!('adaptationsRemaining' in data) || (data.adaptationsRemaining is number && data.adaptationsRemaining >= 0 && data.adaptationsRemaining <= 500))
         && (!('rechargesUsed' in data) || (data.rechargesUsed is number && data.rechargesUsed >= 0 && data.rechargesUsed <= 100))
@@ -223,7 +225,7 @@ service cloud.firestore {
       return data.keys().hasAll(['token', 'clientName', 'title', 'status', 'templateId', 'accentColor', 'cvData', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'token', 'clientName', 'title', 'status', 'templateId', 'accentColor',
-          'offerLabel', 'priceLabel', 'cvData', 'coverLetter',
+          'offerLabel', 'priceLabel', 'cvData', 'coverLetter', 'coverLetterLayout',
           'hasPdfFile', 'hasWordFile', 'pdfFileName', 'wordFileName', 'ownerUid', 'clientEditedAt',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
           'revoked', 'revokedAt', 'expiresAt', 'replacedByToken', 'replacedFromToken', 'countedInStats',
@@ -240,6 +242,7 @@ service cloud.firestore {
         && (!('priceLabel' in data) || data.priceLabel == null || (data.priceLabel is string && data.priceLabel.size() <= 40))
         && data.cvData is map
         && (!('coverLetter' in data) || data.coverLetter == null || (data.coverLetter is string && data.coverLetter.size() <= 15000))
+        && (!('coverLetterLayout' in data) || data.coverLetterLayout in ['classic', 'modern-header', 'sidebar-accent', 'executive-framed'])
         && (!('hasPdfFile' in data) || data.hasPdfFile is bool)
         && (!('hasWordFile' in data) || data.hasWordFile is bool)
         && (!('pdfFileName' in data) || data.pdfFileName == null || (data.pdfFileName is string && data.pdfFileName.size() <= 140))
@@ -343,6 +346,104 @@ service cloud.firestore {
         && isValidId(data.templateId)
         && data.templateName is string && data.templateName.size() >= 1 && data.templateName.size() <= 100
         && data.unlockedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]+$');
+    }
+
+    function isValidPromoCodeId(codeId) {
+      return codeId is string && codeId.size() >= 2 && codeId.size() <= 40 && codeId.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isValidCoverLetter(data) {
+      return data.keys().hasAll(['userId', 'title', 'layout', 'accentColor', 'fontFamily', 'status', 'formData', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'isGuest', 'title', 'layout', 'accentColor', 'fontFamily', 'status', 'offerId', 'formData', 'userEmail', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && (!('isGuest' in data) || data.isGuest is bool)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.layout in ['classic', 'modern-header', 'sidebar-accent', 'executive-framed']
+        && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
+        && data.fontFamily in ['sans', 'serif', 'display']
+        && data.status in ['locked', 'unlocked']
+        && (!('offerId' in data) || (data.offerId is string && data.offerId.size() <= 64))
+        && data.formData is map
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPromoCodeDoc(data, codeId) {
+      return data.keys().hasAll(['code', 'hmacHex', 'active', 'pricingMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'code', 'hmacHex', 'active', 'pricingMode', 'fixedOfferPrices', 'applicableOfferIds',
+          'discountValue', 'startAt', 'endAt', 'maxTotalUses', 'maxUsesPerClient', 'usedCount', 'description',
+          'createdAt', 'updatedAt'
+        ])
+        && data.code == codeId && isValidPromoCodeId(data.code)
+        && isValidHex64(data.hmacHex)
+        && data.active is bool
+        && data.pricingMode in ['fixed_prices', 'percent_discount', 'fixed_discount']
+        && (!('fixedOfferPrices' in data) || data.fixedOfferPrices is map)
+        && (!('applicableOfferIds' in data) || data.applicableOfferIds is list)
+        && (!('discountValue' in data) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 10000000))
+        && (!('startAt' in data) || data.startAt == null || (data.startAt is string && data.startAt.size() <= 64))
+        && (!('endAt' in data) || data.endAt == null || (data.endAt is string && data.endAt.size() <= 64))
+        && (!('maxTotalUses' in data) || data.maxTotalUses == null || (data.maxTotalUses is number && data.maxTotalUses >= 1 && data.maxTotalUses <= 1000000))
+        && (!('maxUsesPerClient' in data) || data.maxUsesPerClient == null || (data.maxUsesPerClient is number && data.maxUsesPerClient >= 1 && data.maxUsesPerClient <= 10000))
+        && (!('usedCount' in data) || (data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 10000000))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPromoLookupDoc(data, hmacHex) {
+      return data.keys().hasAll(['hmacHex', 'code', 'active', 'pricingMode', 'updatedAt'])
+        && data.keys().hasOnly([
+          'hmacHex', 'code', 'active', 'pricingMode', 'fixedOfferPrices', 'applicableOfferIds',
+          'discountValue', 'startAt', 'endAt', 'maxTotalUses', 'maxUsesPerClient', 'updatedAt'
+        ])
+        && isValidHex64(data.hmacHex) && data.hmacHex == hmacHex
+        && isValidPromoCodeId(data.code)
+        && data.active is bool
+        && data.pricingMode in ['fixed_prices', 'percent_discount', 'fixed_discount']
+        && (!('fixedOfferPrices' in data) || data.fixedOfferPrices is map)
+        && (!('applicableOfferIds' in data) || data.applicableOfferIds is list)
+        && (!('discountValue' in data) || (data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 10000000))
+        && (!('startAt' in data) || data.startAt == null || (data.startAt is string && data.startAt.size() <= 64))
+        && (!('endAt' in data) || data.endAt == null || (data.endAt is string && data.endAt.size() <= 64))
+        && (!('maxTotalUses' in data) || data.maxTotalUses == null || (data.maxTotalUses is number && data.maxTotalUses >= 1 && data.maxTotalUses <= 1000000))
+        && (!('maxUsesPerClient' in data) || data.maxUsesPerClient == null || (data.maxUsesPerClient is number && data.maxUsesPerClient >= 1 && data.maxUsesPerClient <= 10000))
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPaymentOrder(data) {
+      return data.keys().hasAll(['userId', 'cvId', 'offerId', 'offerTitle', 'normalPriceAmount', 'appliedPriceAmount', 'discountAmount', 'priceLabel', 'method', 'status', 'serverSeal', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'clientName', 'clientContact', 'userEmail', 'targetType', 'cvId', 'coverLetterId',
+          'offerId', 'offerTitle', 'normalPriceAmount', 'appliedPriceAmount', 'discountAmount', 'promoCode',
+          'priceLabel', 'method', 'status', 'serverSeal', 'unlockedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 140))
+        && (!('clientContact' in data) || (data.clientContact is string && data.clientContact.size() <= 140))
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
+        && (!('targetType' in data) || data.targetType in ['userCv', 'coverLetter', 'privateLink', 'other'])
+        && data.cvId is string && data.cvId.size() <= 128
+        && (!('coverLetterId' in data) || (data.coverLetterId is string && data.coverLetterId.size() <= 128))
+        && data.offerId is string && data.offerId.size() >= 1 && data.offerId.size() <= 64
+        && data.offerTitle is string && data.offerTitle.size() >= 1 && data.offerTitle.size() <= 100
+        && data.normalPriceAmount is number && data.normalPriceAmount >= 0 && data.normalPriceAmount <= 10000000
+        && data.appliedPriceAmount is number && data.appliedPriceAmount >= 0 && data.appliedPriceAmount <= 10000000
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 10000000
+        && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
+        && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
+        && data.method is string && data.method.size() >= 1 && data.method.size() <= 40
+        && data.status in ['pending', 'unlocked', 'cancelled']
+        && isValidHex64(data.serverSeal)
+        && (!('unlockedAt' in data) || data.unlockedAt == null || data.unlockedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt == request.time;
     }
@@ -496,7 +597,7 @@ service cloud.firestore {
             existing().userId == request.auth.uid &&
             incoming().status == existing().status &&
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'atsScore', 'offerId', 'userEmail', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'coverLetterLayout', 'atsScore', 'offerId', 'userEmail', 'updatedAt']) ||
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['rechargeRequested', 'rechargeRequestedAt', 'updatedAt']) &&
                 incoming().rechargeRequested == true &&
@@ -548,7 +649,90 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || (resource != null && existing().userId == request.auth.uid));
       allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
-      allow write: if false;
+      allow create: if isValidId(orderId)
+        && isValidPaymentOrder(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (isSignedIn() && incoming().userId == request.auth.uid) ||
+          (!isSignedIn() && incoming().userId == 'guest')
+        );
+      allow update: if isValidId(orderId)
+        && isAdmin()
+        && isValidPaymentOrder(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /coverLetters/{letterId} {
+      allow get: if isValidPrivateToken(letterId) && (
+        isAdmin() ||
+        resource == null ||
+        (isSignedIn() && existing().userId == request.auth.uid) ||
+        (existing().isGuest == true && letterId.size() >= 20)
+      );
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow create: if isValidPrivateToken(letterId)
+        && isValidCoverLetter(incoming())
+        && incoming().createdAt == request.time
+        && incoming().status == 'locked'
+        && (
+          (isSignedIn() && incoming().userId == request.auth.uid) ||
+          (!isSignedIn() && incoming().userId == 'guest' && incoming().isGuest == true && letterId.size() >= 20)
+        );
+      allow update: if isValidPrivateToken(letterId)
+        && isValidCoverLetter(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            incoming().status == existing().status &&
+            (
+              (isSignedIn() && existing().userId == request.auth.uid && incoming().userId == existing().userId && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'layout', 'accentColor', 'fontFamily', 'offerId', 'formData', 'userEmail', 'updatedAt'])) ||
+              (isSignedIn() && existing().isGuest == true && existing().userId == 'guest' && letterId.size() >= 20 && incoming().userId == request.auth.uid && incoming().isGuest == false && incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'isGuest', 'userEmail', 'updatedAt'])) ||
+              (!isSignedIn() && existing().isGuest == true && existing().userId == 'guest' && letterId.size() >= 20 && incoming().userId == 'guest' && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'layout', 'accentColor', 'fontFamily', 'offerId', 'formData', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isValidPrivateToken(letterId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /promoCodes/{codeId} {
+      allow get: if isValidPromoCodeId(codeId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidPromoCodeId(codeId) && isAdmin() && isValidPromoCodeDoc(incoming(), codeId) && incoming().createdAt == request.time;
+      allow update: if isValidPromoCodeId(codeId) && isAdmin() && isValidPromoCodeDoc(incoming(), codeId) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidPromoCodeId(codeId) && isAdmin();
+    }
+
+    match /promoLookups/{hmacHex} {
+      allow get: if isValidHex64(hmacHex);
+      allow list: if false;
+      allow create, update: if isValidHex64(hmacHex) && isAdmin() && isValidPromoLookupDoc(incoming(), hmacHex);
+      allow delete: if isValidHex64(hmacHex) && isAdmin();
+    }
+
+    match /promoStats/{hmacHex} {
+      allow get: if isValidHex64(hmacHex);
+      allow list: if isAdmin();
+      allow create: if isValidHex64(hmacHex) && (
+        isAdmin() ||
+        (incoming().keys().hasAll(['usedCount', 'updatedAt']) && incoming().keys().hasOnly(['usedCount', 'updatedAt']) && incoming().usedCount == 1 && incoming().updatedAt == request.time)
+      );
+      allow update: if isValidHex64(hmacHex) && (
+        isAdmin() ||
+        (incoming().keys().hasAll(['usedCount', 'updatedAt']) && incoming().keys().hasOnly(['usedCount', 'updatedAt']) && incoming().usedCount == existing().usedCount + 1 && incoming().updatedAt == request.time)
+      );
+      allow delete: if isValidHex64(hmacHex) && isAdmin();
+
+      match /clients/{clientHash} {
+        allow get: if isValidHex64(hmacHex) && isValidHex64(clientHash);
+        allow list: if isAdmin();
+        allow create: if isValidHex64(hmacHex) && isValidHex64(clientHash) && incoming().keys().hasAll(['usesCount', 'updatedAt']) && incoming().keys().hasOnly(['usesCount', 'updatedAt']) && incoming().usesCount == 1 && incoming().updatedAt == request.time;
+        allow update: if isValidHex64(hmacHex) && isValidHex64(clientHash) && incoming().keys().hasAll(['usesCount', 'updatedAt']) && incoming().keys().hasOnly(['usesCount', 'updatedAt']) && incoming().usesCount == existing().usesCount + 1 && incoming().updatedAt == request.time;
+        allow delete: if isValidHex64(hmacHex) && isValidHex64(clientHash) && isAdmin();
+      }
     }
 
     match /privateLinks/{token} {
@@ -582,7 +766,7 @@ service cloud.firestore {
             incoming().clientName == existing().clientName &&
             (
               (
-                incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'clientEditedAt', 'ownerUid', 'updatedAt']) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'coverLetterLayout', 'clientEditedAt', 'ownerUid', 'updatedAt']) &&
                 (!('clientEditedAt' in incoming()) || incoming().clientEditedAt == request.time) &&
                 (
                   (!('ownerUid' in existing()) && !('ownerUid' in incoming())) ||

@@ -24,9 +24,17 @@ import {
 } from '../lib/auth';
 import { APP_VERSION } from '../lib/appVersion';
 import { fileToBase64 } from '../lib/exportCv';
-import { getOfferPriceDisplay } from '../lib/pricing';
+import { getOfferPriceDisplay, computePackSavings, formatCurrencyAmount, resolveOfferKind } from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired } from '../lib/privateLinks';
-import { CommerceSettings, CvData, HomeSettings, OfferItem, PrivateLinkDoc, UserCvDoc } from '../types/cv';
+import {
+  CommerceSettings,
+  CvData,
+  HomeSettings,
+  OfferItem,
+  PrivateLinkDoc,
+  PromoQuoteResult,
+  UserCvDoc,
+} from '../types/cv';
 import { ImportVerificationPanel } from './ImportVerificationPanel';
 
 /* -------------------- PRICING MODAL -------------------- */
@@ -34,9 +42,10 @@ export const PricingModal: React.FC<{
   open: boolean;
   offers: OfferItem[];
   commerce: CommerceSettings;
+  promoQuote?: PromoQuoteResult | null;
   onClose: () => void;
   onChooseOffer: (offer: OfferItem) => void;
-}> = ({ open, offers, commerce, onClose, onChooseOffer }) => {
+}> = ({ open, offers, commerce, promoQuote, onClose, onChooseOffer }) => {
   if (!open) return null;
   const activeOffers = offers.filter((o) => o.active);
 
@@ -61,9 +70,26 @@ export const PricingModal: React.FC<{
           </button>
         </div>
 
+        {promoQuote?.valid && (
+          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+            Code promo {promoQuote.code} appliqué sur les offres éligibles ci-dessous.
+          </div>
+        )}
+
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
           {activeOffers.map((offer) => {
-            const priceDisplay = getOfferPriceDisplay(offer.priceAmount, commerce);
+            const kind = resolveOfferKind(offer);
+            const packSavings = kind === 'pack' ? computePackSavings(activeOffers, offer) : 0;
+            const offerPromo =
+              promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
+                ? promoQuote.offerPrices[offer.id]
+                : null;
+            const effectiveAmount = offerPromo ? offerPromo.appliedPriceAmount : offer.priceAmount;
+            const priceDisplay = getOfferPriceDisplay(effectiveAmount, commerce);
+            const normalPriceDisplay = offerPromo
+              ? getOfferPriceDisplay(offerPromo.normalPriceAmount, commerce)
+              : null;
+
             return (
               <div
                 key={offer.id}
@@ -71,10 +97,22 @@ export const PricingModal: React.FC<{
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <h3 className="text-base font-bold text-[#0F172A] font-display">
-                      {offer.title}
-                    </h3>
+                    <div>
+                      <h3 className="text-base font-bold text-[#0F172A] font-display">
+                        {offer.title}
+                      </h3>
+                      {packSavings > 0 && (
+                        <p className="mt-1 text-xs font-bold text-emerald-700 font-mono-tabular">
+                          Économisez {formatCurrencyAmount(packSavings, commerce.primaryCurrency)}
+                        </p>
+                      )}
+                    </div>
                     <div className="text-right shrink-0">
+                      {normalPriceDisplay && offerPromo && offerPromo.appliedPriceAmount !== offerPromo.normalPriceAmount && (
+                        <span className="block text-xs line-through text-[#94A3B8] font-mono-tabular">
+                          {normalPriceDisplay.primaryText}
+                        </span>
+                      )}
                       <span className="block text-base sm:text-lg font-extrabold text-[#0F172A] font-mono-tabular">
                         {priceDisplay.primaryText}
                       </span>

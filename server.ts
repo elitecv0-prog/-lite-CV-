@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,8 @@ import { Packer } from 'docx';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { APP_VERSION } from './src/lib/appVersion.ts';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder.ts';
-import type { CvData } from './src/types/cv.ts';
+import { DEFAULT_OFFERS } from './src/data/templates.ts';
+import type { CurrencyCode, CvData, OfferItem } from './src/types/cv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -532,6 +534,449 @@ async function verifyAdminRequest(req: Request): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+function getServerPromoSecret(): string {
+  const explicit = (process.env.PROMO_HMAC_SECRET || '').trim();
+  if (explicit.length >= 16) return explicit;
+  const cfg = getFirebaseRestConfig();
+  const seedMaterial = [
+    process.env.GEMINI_API_KEY || 'elite-cv-default-key',
+    cfg?.projectId || 'elite-cv-project',
+    cfg?.databaseId || 'elite-cv-db',
+    ADMIN_EMAIL,
+  ].join('::');
+  return crypto.createHash('sha256').update(seedMaterial).digest('hex');
+}
+
+function normalizePromoCodeServer(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+function computePromoHmac(normalizedCode: string): string {
+  return crypto
+    .createHmac('sha256', getServerPromoSecret())
+    .update(`promo:${normalizedCode}`)
+    .digest('hex');
+}
+
+function computeClientHash(clientKey: string): string {
+  return crypto
+    .createHmac('sha256', getServerPromoSecret())
+    .update(`client:${clientKey}`)
+    .digest('hex');
+}
+
+function computeOrderSeal(params: {
+  orderId: string;
+  offerId: string;
+  normalPriceAmount: number;
+  appliedPriceAmount: number;
+  promoCode: string;
+}): string {
+  return crypto
+    .createHmac('sha256', getServerPromoSecret())
+    .update(
+      [
+        params.orderId,
+        params.offerId,
+        String(params.normalPriceAmount),
+        String(params.appliedPriceAmount),
+        params.promoCode || '',
+      ].join('|')
+    )
+    .digest('hex');
+}
+
+function formatServerPriceLabel(amount: number, currency: CurrencyCode): string {
+  const safeAmount = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  if (currency === 'FCFA') {
+    const rounded = Math.round(safeAmount);
+    return `${String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} FCFA`;
+  }
+  const formatted = safeAmount.toLocaleString('fr-FR', {
+    minimumFractionDigits: Number.isInteger(safeAmount) ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return currency === 'EUR' ? `${formatted} €` : `${formatted} $`;
+}
+
+async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
+  const cfg = getFirebaseRestConfig();
+  if (!cfg) return DEFAULT_OFFERS;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      cfg.projectId
+    )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/offers?pageSize=100`;
+    const resp = await fetch(url);
+    if (!resp.ok) return DEFAULT_OFFERS;
+    const json = (await resp.json()) as {
+      documents?: { name: string; fields?: Record<string, unknown> }[];
+    };
+    const docs = Array.isArray(json.documents) ? json.documents : [];
+    if (docs.length === 0) return DEFAULT_OFFERS;
+    const list: OfferItem[] = docs
+      .map((d) => {
+        const id = d.name.split('/').pop() || '';
+        const decoded: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(d.fields || {})) {
+          decoded[k] = decodeFirestoreValue(v);
+        }
+        return {
+          id,
+          title: String(decoded.title || ''),
+          description: String(decoded.description || ''),
+          priceLabel: String(decoded.priceLabel || ''),
+          priceAmount: typeof decoded.priceAmount === 'number' ? decoded.priceAmount : 0,
+          features: Array.isArray(decoded.features)
+            ? decoded.features.map((f) => String(f || ''))
+            : [],
+          active: decoded.active !== false,
+          includeWord: decoded.includeWord !== false,
+          includeCoverLetter: Boolean(decoded.includeCoverLetter),
+          offerKind: decoded.offerKind as OfferItem['offerKind'],
+          sortOrder: typeof decoded.sortOrder === 'number' ? decoded.sortOrder : 0,
+        };
+      })
+      .filter((o) => o.id && o.title)
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return list.length > 0 ? list : DEFAULT_OFFERS;
+  } catch {
+    return DEFAULT_OFFERS;
+  }
+}
+
+async function fetchPrimaryCurrency(): Promise<CurrencyCode> {
+  try {
+    const snap = await firestoreGetDoc('settings/commerce');
+    const c = snap.exists && snap.data ? String(snap.data.primaryCurrency || '') : '';
+    if (c === 'EUR' || c === 'USD' || c === 'FCFA') return c;
+  } catch {
+    // Fallback to FCFA
+  }
+  return 'FCFA';
+}
+
+interface ServerPromoEvaluation {
+  valid: boolean;
+  code: string;
+  hmacHex: string;
+  clientHash: string;
+  statsExists: boolean;
+  statsUpdateTime?: string;
+  currentUsedCount: number;
+  clientStatsExists: boolean;
+  clientStatsUpdateTime?: string;
+  currentClientUsesCount: number;
+  offerId: string;
+  offerTitle: string;
+  normalPriceAmount: number;
+  appliedPriceAmount: number;
+  discountAmount: number;
+  offerPrices: Record<
+    string,
+    {
+      normalPriceAmount: number;
+      appliedPriceAmount: number;
+      discountAmount: number;
+      applicable: boolean;
+    }
+  >;
+  error?: string;
+}
+
+async function evaluatePromoServer(params: {
+  rawCode: string;
+  offerId?: string;
+  clientKey: string;
+  offers: OfferItem[];
+}): Promise<ServerPromoEvaluation> {
+  const code = normalizePromoCodeServer(params.rawCode);
+  const hmacHex = code ? computePromoHmac(code) : '';
+  const clientHash = computeClientHash(params.clientKey || 'anon');
+  const requestedOffer =
+    (params.offerId ? params.offers.find((o) => o.id === params.offerId) : undefined) ||
+    params.offers.find((o) => o.active) ||
+    params.offers[0];
+
+  const baseResult: ServerPromoEvaluation = {
+    valid: false,
+    code,
+    hmacHex,
+    clientHash,
+    statsExists: false,
+    currentUsedCount: 0,
+    clientStatsExists: false,
+    currentClientUsesCount: 0,
+    offerId: requestedOffer?.id || '',
+    offerTitle: requestedOffer?.title || '',
+    normalPriceAmount: Math.max(0, Number(requestedOffer?.priceAmount || 0)),
+    appliedPriceAmount: Math.max(0, Number(requestedOffer?.priceAmount || 0)),
+    discountAmount: 0,
+    offerPrices: {},
+  };
+
+  if (!/^[A-Z0-9_-]{2,40}$/.test(code)) {
+    return {
+      ...baseResult,
+      error: 'Format de code promo invalide (lettres, chiffres, tirets uniquement).',
+    };
+  }
+
+  let lookupSnap: Awaited<ReturnType<typeof firestoreGetDoc>>;
+  try {
+    lookupSnap = await firestoreGetDoc(`promoLookups/${hmacHex}`);
+  } catch {
+    return { ...baseResult, error: 'Impossible de vérifier le code promo pour le moment.' };
+  }
+
+  if (!lookupSnap.exists || !lookupSnap.data) {
+    return { ...baseResult, error: 'Ce code promo n’existe pas ou n’est pas valide.' };
+  }
+
+  const lookup = lookupSnap.data;
+  if (lookup.active === false) {
+    return { ...baseResult, error: 'Ce code promo a été désactivé.' };
+  }
+
+  const nowMs = Date.now();
+  if (typeof lookup.startAt === 'string' && lookup.startAt.trim()) {
+    const startMs = Date.parse(lookup.startAt);
+    if (Number.isFinite(startMs) && nowMs < startMs) {
+      return { ...baseResult, error: 'Ce code promo n’est pas encore actif.' };
+    }
+  }
+  if (typeof lookup.endAt === 'string' && lookup.endAt.trim()) {
+    const endMs = Date.parse(lookup.endAt);
+    if (Number.isFinite(endMs) && nowMs > endMs) {
+      return { ...baseResult, error: 'Ce code promo a expiré.' };
+    }
+  }
+
+  // Load usage counters
+  let statsExists = false;
+  let statsUpdateTime: string | undefined;
+  let currentUsedCount = 0;
+  try {
+    const statSnap = await firestoreGetDoc(`promoStats/${hmacHex}`);
+    if (statSnap.exists && statSnap.data) {
+      statsExists = true;
+      statsUpdateTime = statSnap.updateTime;
+      currentUsedCount =
+        typeof statSnap.data.usedCount === 'number' ? Math.max(0, statSnap.data.usedCount) : 0;
+    }
+  } catch {
+    // treat missing as 0
+  }
+
+  const maxTotal =
+    typeof lookup.maxTotalUses === 'number' && lookup.maxTotalUses > 0 ? lookup.maxTotalUses : null;
+  if (maxTotal !== null && currentUsedCount >= maxTotal) {
+    return {
+      ...baseResult,
+      statsExists,
+      statsUpdateTime,
+      currentUsedCount,
+      error: 'Ce code promo a atteint sa limite maximale d’utilisations.',
+    };
+  }
+
+  let clientStatsExists = false;
+  let clientStatsUpdateTime: string | undefined;
+  let currentClientUsesCount = 0;
+  try {
+    const clientSnap = await firestoreGetDoc(`promoStats/${hmacHex}/clients/${clientHash}`);
+    if (clientSnap.exists && clientSnap.data) {
+      clientStatsExists = true;
+      clientStatsUpdateTime = clientSnap.updateTime;
+      currentClientUsesCount =
+        typeof clientSnap.data.usesCount === 'number' ? Math.max(0, clientSnap.data.usesCount) : 0;
+    }
+  } catch {
+    // treat missing as 0
+  }
+
+  const maxPerClient =
+    typeof lookup.maxUsesPerClient === 'number' && lookup.maxUsesPerClient > 0
+      ? lookup.maxUsesPerClient
+      : null;
+  if (maxPerClient !== null && currentClientUsesCount >= maxPerClient) {
+    return {
+      ...baseResult,
+      statsExists,
+      statsUpdateTime,
+      currentUsedCount,
+      clientStatsExists,
+      clientStatsUpdateTime,
+      currentClientUsesCount,
+      error: 'Vous avez déjà atteint la limite d’utilisations de ce code promo.',
+    };
+  }
+
+  const pricingMode = String(lookup.pricingMode || 'fixed_prices');
+  const fixedOfferPrices =
+    lookup.fixedOfferPrices && typeof lookup.fixedOfferPrices === 'object'
+      ? (lookup.fixedOfferPrices as Record<string, unknown>)
+      : {};
+  const applicableOfferIds = Array.isArray(lookup.applicableOfferIds)
+    ? lookup.applicableOfferIds.map((x) => String(x || '')).filter(Boolean)
+    : [];
+  const discountValue =
+    typeof lookup.discountValue === 'number' && Number.isFinite(lookup.discountValue)
+      ? Math.max(0, lookup.discountValue)
+      : 0;
+
+  const offerPrices: ServerPromoEvaluation['offerPrices'] = {};
+  for (const o of params.offers) {
+    const normal = Math.max(0, Math.round(Number(o.priceAmount || 0)));
+    if (pricingMode === 'fixed_prices') {
+      const hasFixed =
+        Object.prototype.hasOwnProperty.call(fixedOfferPrices, o.id) &&
+        typeof fixedOfferPrices[o.id] === 'number' &&
+        Number.isFinite(fixedOfferPrices[o.id]);
+      if (hasFixed) {
+        const applied = Math.max(0, Math.round(Number(fixedOfferPrices[o.id])));
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: applied,
+          discountAmount: Math.max(0, normal - applied),
+          applicable: true,
+        };
+      } else {
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: normal,
+          discountAmount: 0,
+          applicable: false,
+        };
+      }
+    } else if (pricingMode === 'percent_discount') {
+      const eligible = applicableOfferIds.length === 0 || applicableOfferIds.includes(o.id);
+      if (eligible) {
+        const pct = Math.max(0, Math.min(100, discountValue));
+        const disc = Math.round((normal * pct) / 100);
+        const applied = Math.max(0, normal - disc);
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: applied,
+          discountAmount: Math.max(0, normal - applied),
+          applicable: true,
+        };
+      } else {
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: normal,
+          discountAmount: 0,
+          applicable: false,
+        };
+      }
+    } else {
+      const eligible = applicableOfferIds.length === 0 || applicableOfferIds.includes(o.id);
+      if (eligible) {
+        const applied = Math.max(0, Math.round(normal - discountValue));
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: applied,
+          discountAmount: Math.max(0, normal - applied),
+          applicable: true,
+        };
+      } else {
+        offerPrices[o.id] = {
+          normalPriceAmount: normal,
+          appliedPriceAmount: normal,
+          discountAmount: 0,
+          applicable: false,
+        };
+      }
+    }
+  }
+
+  if (params.offerId) {
+    const selectedQuote = offerPrices[params.offerId];
+    if (!selectedQuote || !requestedOffer) {
+      return {
+        ...baseResult,
+        statsExists,
+        statsUpdateTime,
+        currentUsedCount,
+        clientStatsExists,
+        clientStatsUpdateTime,
+        currentClientUsesCount,
+        offerPrices,
+        error: 'Offre sélectionnée introuvable.',
+      };
+    }
+    if (!selectedQuote.applicable) {
+      return {
+        ...baseResult,
+        statsExists,
+        statsUpdateTime,
+        currentUsedCount,
+        clientStatsExists,
+        clientStatsUpdateTime,
+        currentClientUsesCount,
+        offerPrices,
+        error: `Le code promo ${code} ne s’applique pas à l’offre « ${requestedOffer.title} ».`,
+      };
+    }
+    return {
+      valid: true,
+      code,
+      hmacHex,
+      clientHash,
+      statsExists,
+      statsUpdateTime,
+      currentUsedCount,
+      clientStatsExists,
+      clientStatsUpdateTime,
+      currentClientUsesCount,
+      offerId: requestedOffer.id,
+      offerTitle: requestedOffer.title,
+      normalPriceAmount: selectedQuote.normalPriceAmount,
+      appliedPriceAmount: selectedQuote.appliedPriceAmount,
+      discountAmount: selectedQuote.discountAmount,
+      offerPrices,
+    };
+  }
+
+  // No specific offer requested (e.g. URL ?promo=CODE): return valid=true if at least one offer is applicable
+  const anyApplicable = Object.values(offerPrices).some((q) => q.applicable);
+  if (!anyApplicable) {
+    return {
+      ...baseResult,
+      offerPrices,
+      error: 'Ce code promo n’est configuré pour aucune offre active.',
+    };
+  }
+
+  const quoteForDefault =
+    (requestedOffer && offerPrices[requestedOffer.id]) || {
+      normalPriceAmount: 0,
+      appliedPriceAmount: 0,
+      discountAmount: 0,
+    };
+
+  return {
+    valid: true,
+    code,
+    hmacHex,
+    clientHash,
+    statsExists,
+    statsUpdateTime,
+    currentUsedCount,
+    clientStatsExists,
+    clientStatsUpdateTime,
+    currentClientUsesCount,
+    offerId: requestedOffer?.id || '',
+    offerTitle: requestedOffer?.title || '',
+    normalPriceAmount: quoteForDefault.normalPriceAmount,
+    appliedPriceAmount: quoteForDefault.appliedPriceAmount,
+    discountAmount: quoteForDefault.discountAmount,
+    offerPrices,
+  };
 }
 
 function decodeXmlEntities(text: string): string {
@@ -2316,6 +2761,451 @@ async function startServer() {
       res.status(503).json({
         errorCode: 'INTERVIEW_AI_BUSY',
         error: INTERVIEW_FEEDBACK_BUSY_MESSAGE,
+      });
+    }
+  });
+
+  app.post('/api/admin/promo-hash', async (req: Request, res: Response) => {
+    const isAdmin = await verifyAdminRequest(req);
+    if (!isAdmin) {
+      res.status(403).json({ error: 'Accès réservé à l’administrateur.' });
+      return;
+    }
+    const { codes } = req.body as { codes?: string[] };
+    const list = Array.isArray(codes) ? codes : [];
+    const hashes: Record<string, string> = {};
+    for (const raw of list.slice(0, 50)) {
+      const normalized = normalizePromoCodeServer(raw);
+      if (/^[A-Z0-9_-]{2,40}$/.test(normalized)) {
+        hashes[normalized] = computePromoHmac(normalized);
+      }
+    }
+    res.json({ hashes });
+  });
+
+  app.post('/api/admin/verify-orders', async (req: Request, res: Response) => {
+    const isAdmin = await verifyAdminRequest(req);
+    if (!isAdmin) {
+      res.status(403).json({ error: 'Accès réservé à l’administrateur.' });
+      return;
+    }
+    const { orders } = req.body as {
+      orders?: {
+        id: string;
+        offerId: string;
+        normalPriceAmount: number;
+        appliedPriceAmount: number;
+        promoCode?: string;
+        serverSeal?: string;
+      }[];
+    };
+    const verified: Record<string, boolean> = {};
+    for (const ord of Array.isArray(orders) ? orders.slice(0, 200) : []) {
+      if (!ord?.id || !ord.serverSeal) {
+        if (ord?.id) verified[ord.id] = false;
+        continue;
+      }
+      const expected = computeOrderSeal({
+        orderId: ord.id,
+        offerId: String(ord.offerId || ''),
+        normalPriceAmount: Number(ord.normalPriceAmount || 0),
+        appliedPriceAmount: Number(ord.appliedPriceAmount || 0),
+        promoCode: String(ord.promoCode || ''),
+      });
+      verified[ord.id] = expected === ord.serverSeal;
+    }
+    res.json({ verified });
+  });
+
+  app.post('/api/promo/validate', async (req: Request, res: Response) => {
+    try {
+      const { code, offerId, guestKey } = req.body as {
+        code?: string;
+        offerId?: string;
+        guestKey?: string;
+      };
+      const authHeader = req.headers.authorization || '';
+      const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      let clientKey = `guest:${String(guestKey || req.ip || 'anon').slice(0, 64)}`;
+      if (idToken) {
+        const adminApp = getFirebaseAdminApp();
+        if (adminApp) {
+          try {
+            const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+            clientKey = `uid:${decoded.uid}`;
+          } catch {
+            // fallback to guestKey
+          }
+        }
+      }
+
+      const offers = await fetchAuthoritativeOffers();
+      const result = await evaluatePromoServer({
+        rawCode: String(code || ''),
+        offerId: typeof offerId === 'string' && offerId.trim() ? offerId.trim() : undefined,
+        clientKey,
+        offers,
+      });
+
+      res.json({
+        valid: result.valid,
+        code: result.code,
+        offerId: result.offerId,
+        offerTitle: result.offerTitle,
+        normalPriceAmount: result.normalPriceAmount,
+        appliedPriceAmount: result.appliedPriceAmount,
+        discountAmount: result.discountAmount,
+        offerPrices: result.offerPrices,
+        ...(result.error ? { error: result.error } : {}),
+      });
+    } catch (error) {
+      console.error('[promo-validate] Erreur:', error);
+      res.status(500).json({ valid: false, error: 'Impossible de vérifier le code promo.' });
+    }
+  });
+
+  app.post('/api/orders/checkout', async (req: Request, res: Response) => {
+    try {
+      const {
+        offerId,
+        promoCode,
+        method,
+        targetType,
+        targetId,
+        coverLetterId,
+        clientName,
+        clientContact,
+        guestKey,
+      } = req.body as {
+        offerId?: string;
+        promoCode?: string;
+        method?: string;
+        targetType?: 'userCv' | 'coverLetter' | 'privateLink' | 'other';
+        targetId?: string;
+        coverLetterId?: string;
+        clientName?: string;
+        clientContact?: string;
+        guestKey?: string;
+      };
+
+      const cleanOfferId = typeof offerId === 'string' ? offerId.trim() : '';
+      if (!cleanOfferId) {
+        res.status(400).json({ error: 'Veuillez choisir une offre avant de valider.' });
+        return;
+      }
+
+      const offers = await fetchAuthoritativeOffers();
+      const offer = offers.find((o) => o.id === cleanOfferId);
+      if (!offer || offer.active === false) {
+        res.status(400).json({ error: 'Cette offre n’est plus disponible.' });
+        return;
+      }
+
+      const authHeader = req.headers.authorization || '';
+      const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      let callerUid = 'guest';
+      let callerEmail = '';
+      let authBearer: string | undefined;
+      if (idToken) {
+        const adminApp = getFirebaseAdminApp();
+        if (adminApp) {
+          try {
+            const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+            callerUid = decoded.uid;
+            callerEmail = decoded.email || '';
+            authBearer = idToken;
+          } catch {
+            // fallback to guest if expired token? Better require valid or guest
+          }
+        }
+      }
+
+      const clientKey =
+        callerUid !== 'guest'
+          ? `uid:${callerUid}`
+          : `guest:${String(guestKey || req.ip || 'anon').slice(0, 64)}`;
+
+      const normalPriceAmount = Math.max(0, Math.round(Number(offer.priceAmount || 0)));
+      let appliedPriceAmount = normalPriceAmount;
+      let discountAmount = 0;
+      let appliedPromoCode = '';
+      let promoEval: ServerPromoEvaluation | null = null;
+
+      if (typeof promoCode === 'string' && promoCode.trim()) {
+        promoEval = await evaluatePromoServer({
+          rawCode: promoCode,
+          offerId: offer.id,
+          clientKey,
+          offers,
+        });
+        if (!promoEval.valid) {
+          res.status(400).json({ error: promoEval.error || 'Code promo invalide.' });
+          return;
+        }
+        appliedPromoCode = promoEval.code;
+        appliedPriceAmount = promoEval.appliedPriceAmount;
+        discountAmount = promoEval.discountAmount;
+      }
+
+      const primaryCurrency = await fetchPrimaryCurrency();
+      const priceLabel = formatServerPriceLabel(appliedPriceAmount, primaryCurrency);
+      const orderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const serverSeal = computeOrderSeal({
+        orderId,
+        offerId: offer.id,
+        normalPriceAmount,
+        appliedPriceAmount,
+        promoCode: appliedPromoCode,
+      });
+
+      const cfg = getFirebaseRestConfig();
+      if (!cfg) {
+        res.status(500).json({ error: 'Configuration Firebase serveur indisponible.' });
+        return;
+      }
+
+      const cleanTargetType =
+        targetType && ['userCv', 'coverLetter', 'privateLink', 'other'].includes(targetType)
+          ? targetType
+          : 'other';
+      const cleanTargetId = String(targetId || 'sans-id').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'sans-id';
+      const cleanCoverLetterId =
+        typeof coverLetterId === 'string' && coverLetterId.trim()
+          ? coverLetterId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128)
+          : '';
+      const cleanMethod = String(method || 'Mobile Money / WhatsApp').trim().slice(0, 40) || 'WhatsApp';
+
+      const orderDocName = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/orders/${orderId}`;
+
+      const attemptOrderCommit = async (currentPromoEval: ServerPromoEvaluation | null) => {
+        const orderFields: Record<string, unknown> = {
+          userId: encodeFirestoreValue(callerUid),
+          clientName: encodeFirestoreValue(String(clientName || '').trim().slice(0, 140) || 'Client'),
+          clientContact: encodeFirestoreValue(String(clientContact || '').trim().slice(0, 140)),
+          userEmail: encodeFirestoreValue(callerEmail.slice(0, 180)),
+          targetType: encodeFirestoreValue(cleanTargetType),
+          cvId: encodeFirestoreValue(cleanTargetId),
+          ...(cleanCoverLetterId ? { coverLetterId: encodeFirestoreValue(cleanCoverLetterId) } : {}),
+          offerId: encodeFirestoreValue(offer.id),
+          offerTitle: encodeFirestoreValue(offer.title.slice(0, 100)),
+          normalPriceAmount: encodeFirestoreValue(normalPriceAmount),
+          appliedPriceAmount: encodeFirestoreValue(appliedPriceAmount),
+          discountAmount: encodeFirestoreValue(discountAmount),
+          ...(appliedPromoCode ? { promoCode: encodeFirestoreValue(appliedPromoCode) } : {}),
+          priceLabel: encodeFirestoreValue(priceLabel.slice(0, 40)),
+          method: encodeFirestoreValue(cleanMethod),
+          status: encodeFirestoreValue('pending'),
+          serverSeal: encodeFirestoreValue(serverSeal),
+        };
+
+        const writes: unknown[] = [
+          {
+            update: {
+              name: orderDocName,
+              fields: orderFields,
+            },
+            currentDocument: { exists: false },
+            updateTransforms: [
+              { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+              { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+            ],
+          },
+        ];
+
+        if (currentPromoEval && currentPromoEval.valid && currentPromoEval.hmacHex) {
+          const statName = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/promoStats/${currentPromoEval.hmacHex}`;
+          writes.push({
+            update: {
+              name: statName,
+              fields: {
+                usedCount: encodeFirestoreValue(currentPromoEval.currentUsedCount + 1),
+              },
+            },
+            currentDocument: currentPromoEval.statsExists && currentPromoEval.statsUpdateTime
+              ? { updateTime: currentPromoEval.statsUpdateTime }
+              : { exists: false },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+
+          const clientStatName = `${statName}/clients/${currentPromoEval.clientHash}`;
+          writes.push({
+            update: {
+              name: clientStatName,
+              fields: {
+                usesCount: encodeFirestoreValue(currentPromoEval.currentClientUsesCount + 1),
+              },
+            },
+            currentDocument:
+              currentPromoEval.clientStatsExists && currentPromoEval.clientStatsUpdateTime
+                ? { updateTime: currentPromoEval.clientStatsUpdateTime }
+                : { exists: false },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        return firestoreCommitWrites(writes, authBearer);
+      };
+
+      let commitRes = await attemptOrderCommit(promoEval);
+      if (!commitRes.ok && promoEval && (commitRes.status === 409 || commitRes.status === 412)) {
+        const freshEval = await evaluatePromoServer({
+          rawCode: promoEval.code,
+          offerId: offer.id,
+          clientKey,
+          offers,
+        });
+        if (!freshEval.valid) {
+          res.status(400).json({ error: freshEval.error || 'Code promo épuisé ou expiré.' });
+          return;
+        }
+        appliedPriceAmount = freshEval.appliedPriceAmount;
+        discountAmount = freshEval.discountAmount;
+        commitRes = await attemptOrderCommit(freshEval);
+      }
+
+      if (!commitRes.ok) {
+        console.error('[orders-checkout] Firestore commit failed:', commitRes.status, commitRes.errorText);
+        res.status(500).json({
+          error: 'Impossible d’enregistrer la commande pour le moment. Réessayez.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        order: {
+          id: orderId,
+          userId: callerUid,
+          clientName: String(clientName || '').trim() || 'Client',
+          clientContact: String(clientContact || '').trim(),
+          userEmail: callerEmail,
+          targetType: cleanTargetType,
+          cvId: cleanTargetId,
+          ...(cleanCoverLetterId ? { coverLetterId: cleanCoverLetterId } : {}),
+          offerId: offer.id,
+          offerTitle: offer.title,
+          normalPriceAmount,
+          appliedPriceAmount,
+          discountAmount,
+          promoCode: appliedPromoCode || undefined,
+          priceLabel,
+          method: cleanMethod,
+          status: 'pending',
+        },
+      });
+    } catch (error) {
+      console.error('[orders-checkout] Erreur:', error);
+      res.status(500).json({ error: 'Erreur lors de la création de la commande.' });
+    }
+  });
+
+  app.post('/api/ai/cover-letter', async (req: Request, res: Response) => {
+    try {
+      const {
+        fullName,
+        targetJobTitle,
+        companyName,
+        recipientName,
+        recipientRole,
+        jobOfferText,
+        clientBackground,
+        keyStrengths,
+        cvData,
+      } = req.body as {
+        fullName?: string;
+        targetJobTitle?: string;
+        companyName?: string;
+        recipientName?: string;
+        recipientRole?: string;
+        jobOfferText?: string;
+        clientBackground?: string;
+        keyStrengths?: string;
+        cvData?: Record<string, unknown>;
+      };
+
+      const cleanJobTitle = String(targetJobTitle || '').trim();
+      const cleanBackground = String(clientBackground || '').trim();
+      const cleanStrengths = String(keyStrengths || '').trim();
+      const hasCv = cvData && typeof cvData === 'object' && Object.keys(cvData).length > 0;
+
+      if (!cleanJobTitle || (!cleanBackground && !cleanStrengths && !hasCv)) {
+        res.status(400).json({
+          error:
+            'Indiquez le poste visé ainsi que votre parcours ou vos atouts (ou importez un CV) avant de générer la lettre.',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
+      const contextParts = [
+        `Candidat : ${String(fullName || '').trim() || 'Non précisé'}`,
+        `Poste visé : ${cleanJobTitle}`,
+        `Entreprise : ${String(companyName || '').trim() || 'Non précisée'}`,
+        recipientName ? `Destinataire : ${recipientName} (${recipientRole || ''})` : '',
+        jobOfferText ? `Offre d’emploi :\n${String(jobOfferText).slice(0, 7000)}` : '',
+        cleanBackground ? `Parcours fourni par le client :\n${cleanBackground.slice(0, 5000)}` : '',
+        cleanStrengths ? `Atouts clés fournis :\n${cleanStrengths.slice(0, 3000)}` : '',
+        hasCv ? `CV réel du client (JSON) :\n${JSON.stringify(cvData).slice(0, 12000)}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const result = await runAiJsonWithRetryAndFallback<{
+        subjectLine?: string;
+        salutation?: string;
+        bodyParagraphs?: string[];
+        closingFormula?: string;
+      }>({
+        ai,
+        contents: contextParts,
+        systemInstruction: [
+          'Tu es un rédacteur expert de lettres de motivation professionnelles francophones.',
+          'RÈGLES D’HONNÊTETÉ ABSOLUES (ZERO INVENTION) :',
+          '- Rédige la lettre UNIQUEMENT à partir des informations explicitement fournies par le client (parcours, atouts, CV importé, offre d’emploi, entreprise).',
+          '- N’invente JAMAIS aucune expérience, aucun diplôme, aucune certification, aucune entreprise précédente, aucun chiffre ni aucune compétence qui ne figurent pas dans les informations fournies.',
+          '- Si un détail manque (ex: années d’expérience exactes ou nom d’entreprise), reste factuel sans inventer de chiffre.',
+          'FORMAT STRICT ATTENDU EN JSON :',
+          '- « subjectLine » : objet professionnel concis (ex : Candidature au poste de ...).',
+          '- « salutation » : formule d’appel adaptée (ex : Madame, Monsieur, ou Madame [Nom],).',
+          '- « bodyParagraphs » : exactement 3 ou 4 paragraphes structurés, fluides et convaincants (Accroche + compréhension du besoin / Parcours & réalisations réelles du candidat / Atouts & valeur ajoutée / Ouverture entretien), sans puces inutiles.',
+          '- « closingFormula » : formule de politesse sobre et professionnelle.',
+        ].join('\n'),
+        schema: {
+          type: Type.OBJECT,
+          properties: {
+            subjectLine: { type: Type.STRING },
+            salutation: { type: Type.STRING },
+            bodyParagraphs: { type: Type.ARRAY, items: { type: Type.STRING } },
+            closingFormula: { type: Type.STRING },
+          },
+          required: ['subjectLine', 'salutation', 'bodyParagraphs', 'closingFormula'],
+        },
+        sourceLabel: cleanJobTitle,
+        timeoutMs: 30000,
+        logTag: '[cover-letter]',
+      });
+
+      const paragraphs = cleanStringArray(result.bodyParagraphs);
+      if (paragraphs.length === 0) {
+        throw new Error('EMPTY_AI_RESPONSE (lettre vide)');
+      }
+
+      res.json({
+        subjectLine:
+          cleanNullableString(result.subjectLine) || `Objet : Candidature au poste de ${cleanJobTitle}`,
+        salutation:
+          cleanNullableString(result.salutation) ||
+          (recipientName ? `Madame, Monsieur ${recipientName},` : 'Madame, Monsieur,'),
+        bodyParagraphs: paragraphs,
+        closingFormula:
+          cleanNullableString(result.closingFormula) ||
+          'Je vous prie d’agréer, Madame, Monsieur, l’expression de mes salutations distinguées.',
+      });
+    } catch (error) {
+      console.error('[cover-letter] Erreur de génération:', error);
+      res.status(503).json({
+        error:
+          'Le service de rédaction est momentanément très sollicité. Réessayez dans un instant ou rédigez directement vos paragraphes ci-dessous.',
       });
     }
   });

@@ -37,12 +37,26 @@ import {
   buildLanguageRowsFromCv,
   formatLanguageEntry,
 } from '../lib/languageUtils';
-import { buildWhatsAppUrl, getOfferPriceDisplay } from '../lib/pricing';
+import {
+  buildEmptyCoverLetterForm,
+  downloadCoverLetterAsPdf,
+  downloadCoverLetterAsWord,
+  parsePlainCoverLetterText,
+  stringifyCoverLetterFormData,
+} from '../lib/exportCoverLetter';
+import {
+  buildWhatsAppUrl,
+  computePackSavings,
+  formatCurrencyAmount,
+  getOfferPriceDisplay,
+  resolveOfferKind,
+} from '../lib/pricing';
 import { sanitizeCommunityUrl } from '../lib/publicStats';
 import {
   AdaptationSettings,
   AtsReport,
   CommerceSettings,
+  CoverLetterLayout,
   CvData,
   CvFontFamily,
   CvTemplate,
@@ -50,12 +64,15 @@ import {
   InterviewSettings,
   JobAdaptationProposal,
   OfferItem,
+  PromoQuoteResult,
   UserCvDoc,
 } from '../types/cv';
+import { COVER_LETTER_TEMPLATES, CoverLetterRenderer } from './CoverLetterRenderer';
 import { CvRenderer } from './CvRenderer';
 import { InterviewCoachPanel, InterviewPrepDraft } from './InterviewCoachPanel';
 import { JobAdaptationPanel } from './JobAdaptationPanel';
 import { PhotoCropModal, getTemplatePhotoShape } from './PhotoCropModal';
+import { getOrCreateGuestKey, PromoCodeInput } from './PromoCodeInput';
 
 export const DRAFT_STORAGE_KEY = 'elite_cv_draft_v1';
 
@@ -76,6 +93,10 @@ interface CvWorkspaceProps {
   initialAccentColor?: string;
   initialStepIndex?: number;
   initialOpenAdapt?: boolean;
+  initialOfferId?: string;
+  activePromoCode?: string;
+  promoQuote?: PromoQuoteResult | null;
+  onPromoChange?: (code: string, quote: PromoQuoteResult | null) => void;
   onBackHome: () => void;
   onOpenImport: () => void;
   onOpenAccount: () => void;
@@ -138,6 +159,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   initialAccentColor,
   initialStepIndex = 0,
   initialOpenAdapt = false,
+  initialOfferId,
+  activePromoCode = '',
+  promoQuote = null,
+  onPromoChange,
   onBackHome,
   onOpenImport,
   onOpenAccount,
@@ -165,10 +190,35 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [exporting, setExporting] = useState<'pdf' | 'word' | null>(null);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
 
-  // Payment & Offer state
-  const activeOffers = offers.filter((o) => o.active);
-  const [selectedOfferId, setSelectedOfferId] = useState<string>(activeOffers[0]?.id || '');
+  // Payment & Offer state (CV & Pack offers prioritized in CV workspace)
+  const activeOffers = offers.filter(
+    (o) => o.active && resolveOfferKind(o) !== 'cover_letter'
+  );
+  const fallbackOfferList = activeOffers.length > 0 ? activeOffers : offers.filter((o) => o.active);
+  const [selectedOfferId, setSelectedOfferId] = useState<string>(
+    () =>
+      (initialOfferId && fallbackOfferList.find((o) => o.id === initialOfferId)?.id) ||
+      activeSavedCvDoc?.offerId ||
+      fallbackOfferList[0]?.id ||
+      ''
+  );
   const [showPaymentBox, setShowPaymentBox] = useState<boolean>(false);
+  const [checkoutBusy, setCheckoutBusy] = useState<boolean>(false);
+  const [checkoutError, setCheckoutError] = useState<string>('');
+  const [createdOrderLink, setCreatedOrderLink] = useState<{
+    orderId: string;
+    whatsappUrl: string;
+    appliedPriceText: string;
+  } | null>(null);
+
+  // Pack Cover Letter Studio controls
+  const [packLetterLayout, setPackLetterLayout] = useState<CoverLetterLayout>(
+    activeSavedCvDoc?.coverLetterLayout || 'classic'
+  );
+  const [packLetterGenerating, setPackLetterGenerating] = useState(false);
+  const [packLetterExporting, setPackLetterExporting] = useState<'pdf' | 'word' | null>(null);
+  const [packLetterError, setPackLetterError] = useState('');
+  const [showPackLetterCard, setShowPackLetterCard] = useState(false);
 
   // AI Improve button state
   const [improvingKey, setImprovingKey] = useState<string | null>(null);
@@ -186,6 +236,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [interviewDraft, setInterviewDraft] = useState<InterviewPrepDraft | null>(null);
 
   const previewRef = useRef<HTMLDivElement | null>(null);
+  const packLetterRef = useRef<HTMLDivElement | null>(null);
   const paymentBoxRef = useRef<HTMLDivElement | null>(null);
 
   // Sync if initialCv / savedCvId / initialUnlocked updates (e.g. after Import or real-time unlock)
@@ -216,10 +267,12 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   }, [initialStepIndex]);
 
   useEffect(() => {
-    if (!selectedOfferId && activeOffers[0]) {
-      setSelectedOfferId(activeOffers[0].id);
+    if (initialOfferId && fallbackOfferList.some((o) => o.id === initialOfferId)) {
+      setSelectedOfferId(initialOfferId);
+    } else if (!selectedOfferId && fallbackOfferList[0]) {
+      setSelectedOfferId(fallbackOfferList[0].id);
     }
-  }, [activeOffers, selectedOfferId]);
+  }, [initialOfferId, fallbackOfferList, selectedOfferId]);
 
   // Auto-save draft locally on every edit & step
   useEffect(() => {
@@ -243,10 +296,26 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
     templates.find((t) => t.id === templateId) || templates[0] || initialTemplate;
 
   const chosenOffer =
-    activeOffers.find((o) => o.id === selectedOfferId) || activeOffers[0] || offers[0];
-  const priceDisplay = chosenOffer
+    fallbackOfferList.find((o) => o.id === selectedOfferId) || fallbackOfferList[0] || offers[0];
+  const packSavings = computePackSavings(offers);
+  const activeOfferQuote =
+    promoQuote?.valid && chosenOffer && promoQuote.offerPrices?.[chosenOffer.id]?.applicable
+      ? promoQuote.offerPrices[chosenOffer.id]
+      : null;
+  const effectivePriceAmount = activeOfferQuote
+    ? activeOfferQuote.appliedPriceAmount
+    : chosenOffer?.priceAmount ?? 1500;
+  const normalPriceDisplay = chosenOffer
     ? getOfferPriceDisplay(chosenOffer.priceAmount, commerce)
-    : { primaryText: '2 500 FCFA', secondaryText: '' };
+    : { primaryText: '1 500 FCFA', secondaryText: '' };
+  const priceDisplay = getOfferPriceDisplay(effectivePriceAmount, commerce);
+  const hasPromoDiscount = Boolean(
+    activeOfferQuote && activeOfferQuote.appliedPriceAmount < activeOfferQuote.normalPriceAmount
+  );
+  const isPackSelected = Boolean(
+    chosenOffer &&
+      (resolveOfferKind(chosenOffer) === 'pack' || chosenOffer.includeCoverLetter)
+  );
 
   const progressPercent = Math.round(((stepIndex + 1) / STEP_TITLES.length) * 100);
 
@@ -469,13 +538,197 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
     }
   };
 
-  const whatsappProofMessage = `Bonjour Elite CV, je souhaite débloquer mon CV.\nNom : ${
-    cv.fullName || 'Non précisé'
-  }\nOffre : ${chosenOffer?.title || 'CV seul'}\nMontant : ${priceDisplay.primaryText}${
-    currentCvId ? `\nRéférence : ${currentCvId}` : ''
-  }\nVoici ma preuve de paiement.`;
+  const packLetterFormData = React.useMemo(() => {
+    const parsed = parsePlainCoverLetterText(coverLetter || '', {
+      fullName: cv.fullName,
+      email: cv.email,
+      phone: cv.phone,
+      location: cv.location,
+      targetJobTitle: cv.headline || '',
+    });
+    return {
+      ...buildEmptyCoverLetterForm(),
+      ...parsed,
+    };
+  }, [coverLetter, cv.fullName, cv.email, cv.phone, cv.location, cv.headline]);
 
-  const whatsappProofUrl = buildWhatsAppUrl(commerce.whatsappNumber, whatsappProofMessage);
+  const handleGeneratePackLetter = async () => {
+    setPackLetterError('');
+    setPackLetterGenerating(true);
+    try {
+      const resp = await fetch('/api/ai/cover-letter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: cv.fullName,
+          email: cv.email,
+          phone: cv.phone,
+          location: cv.location,
+          targetJobTitle: cv.headline || 'Poste ciblé',
+          companyName: '',
+          recipientName: '',
+          jobOfferText: jobOffer.trim(),
+          clientBackground: [
+            cv.summary,
+            cv.experiences
+              .map((e) => `${e.role} chez ${e.company}: ${(e.highlights || []).join(' · ')}`)
+              .join('\n'),
+            cv.skills.join(', '),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          cvData: cv,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        subjectLine?: string;
+        salutation?: string;
+        bodyParagraphs?: string[];
+        closingFormula?: string;
+        error?: string;
+      };
+      if (!resp.ok || !Array.isArray(json.bodyParagraphs)) {
+        throw new Error(json.error || 'Impossible de générer la lettre pour le moment.');
+      }
+      const nextText = stringifyCoverLetterFormData({
+        ...packLetterFormData,
+        subjectLine: json.subjectLine || packLetterFormData.subjectLine,
+        salutation: json.salutation || packLetterFormData.salutation,
+        bodyParagraphs: json.bodyParagraphs,
+        closingFormula: json.closingFormula || packLetterFormData.closingFormula,
+      });
+      setCoverLetter(nextText);
+      setShowPackLetterCard(true);
+      if (user && currentCvId) {
+        await onSaveUserCv({
+          id: currentCvId,
+          title: cv.fullName ? `CV — ${cv.fullName}` : 'Mon CV Elite',
+          templateId,
+          accentColor,
+          cvData: sanitizeCvForFirestore(cv),
+          coverLetter: nextText,
+          atsScore: atsReport?.overallScore,
+          offerId: chosenOffer?.id,
+        });
+      }
+    } catch (err) {
+      setPackLetterError(
+        err instanceof Error ? err.message : 'Erreur lors de la génération de la lettre.'
+      );
+    } finally {
+      setPackLetterGenerating(false);
+    }
+  };
+
+  const handleDownloadPackLetterPdf = async () => {
+    if (!isUnlocked) {
+      void handleUnlockRequestClick();
+      return;
+    }
+    if (!packLetterRef.current) return;
+    setPackLetterExporting('pdf');
+    try {
+      const slug = (cv.fullName || 'lettre-motivation').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      await downloadCoverLetterAsPdf(packLetterRef.current, `Lettre-${slug}.pdf`);
+    } finally {
+      setPackLetterExporting(null);
+    }
+  };
+
+  const handleDownloadPackLetterWord = async () => {
+    if (!isUnlocked) {
+      void handleUnlockRequestClick();
+      return;
+    }
+    setPackLetterExporting('word');
+    try {
+      const slug = (cv.fullName || 'lettre-motivation').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      await downloadCoverLetterAsWord({
+        formData: packLetterFormData,
+        layout: packLetterLayout,
+        accentColor,
+        fontFamily: cv.fontFamily || 'sans',
+        fileName: `Lettre-${slug}.docx`,
+      });
+    } finally {
+      setPackLetterExporting(null);
+    }
+  };
+
+  const handleCheckoutAndOpenWhatsapp = async () => {
+    if (!chosenOffer) return;
+    setCheckoutError('');
+    setCheckoutBusy(true);
+    try {
+      let targetCvId = currentCvId;
+      if (user && !targetCvId) {
+        targetCvId = await handleSaveToAccount(true);
+      }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (user) {
+        headers.Authorization = `Bearer ${await user.getIdToken()}`;
+      }
+      const guestKey = getOrCreateGuestKey();
+      const resp = await fetch('/api/orders/checkout', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          targetType: 'userCv',
+          targetId: targetCvId || guestKey,
+          offerId: chosenOffer.id,
+          promoCode: promoQuote?.valid ? promoQuote.code : undefined,
+          guestKey,
+          clientName: cv.fullName || 'Client Elite CV',
+          clientContact: cv.phone || cv.email || '',
+          userEmail: user?.email || cv.email || '',
+          method: 'WhatsApp / Mobile Money',
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        order?: {
+          id: string;
+          appliedPriceAmount?: number;
+          normalPriceAmount?: number;
+          promoCode?: string;
+        };
+        error?: string;
+      };
+      const createdOrder = data.order;
+      if (!resp.ok || !createdOrder?.id) {
+        setCheckoutError(data.error || 'Impossible de valider votre commande pour le moment.');
+        return;
+      }
+
+      const appliedText = formatCurrencyAmount(
+        typeof createdOrder.appliedPriceAmount === 'number'
+          ? createdOrder.appliedPriceAmount
+          : effectivePriceAmount,
+        commerce.primaryCurrency
+      );
+      const promoLine = createdOrder.promoCode ? `\nCode promo : ${createdOrder.promoCode}` : '';
+      const msg = `Bonjour Elite CV, je souhaite débloquer ma commande.\nNom : ${
+        cv.fullName || 'Non précisé'
+      }\nOffre : ${chosenOffer.title}\nMontant à régler : ${appliedText}${promoLine}\nCommande : ${
+        createdOrder.id
+      }${targetCvId ? `\nRéférence CV : ${targetCvId}` : ''}\nVoici ma preuve de paiement.`;
+      const waUrl = buildWhatsAppUrl(commerce.whatsappNumber, msg);
+      setCreatedOrderLink({
+        orderId: createdOrder.id,
+        whatsappUrl: waUrl,
+        appliedPriceText: appliedText,
+      });
+      const a = document.createElement('a');
+      a.href = waUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    } catch {
+      setCheckoutError('Connexion au serveur impossible. Réessayez dans un instant.');
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] pb-12">
@@ -1673,6 +1926,85 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         )
                       </button>
 
+                      {(isPackSelected || Boolean(coverLetter.trim())) && (
+                        <div className="rounded-xl border border-[#C9A24D]/55 bg-white p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-bold text-[#0F172A] font-display">
+                                Lettre de motivation (Pack)
+                              </p>
+                              <p className="text-xs text-[#64748B]">
+                                Rédigée uniquement à partir de vos expériences réelles, puis exportable en PDF et Word.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleGeneratePackLetter()}
+                              disabled={packLetterGenerating}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-semibold text-[#C9A24D] disabled:opacity-60"
+                            >
+                              {packLetterGenerating ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Sparkles className="w-3.5 h-3.5" />
+                              )}
+                              {coverLetter.trim() ? 'Régénérer avec l’IA' : 'Rédiger avec l’IA'}
+                            </button>
+                          </div>
+
+                          {packLetterError && (
+                            <p className="text-xs font-medium text-rose-700">{packLetterError}</p>
+                          )}
+
+                          <textarea
+                            rows={6}
+                            value={coverLetter}
+                            onChange={(e) => setCoverLetter(e.target.value)}
+                            placeholder="Cliquez sur « Rédiger avec l’IA » ou écrivez votre lettre ici..."
+                            className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs leading-relaxed text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
+                          />
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {COVER_LETTER_TEMPLATES.map((tpl) => (
+                                <button
+                                  key={tpl.id}
+                                  type="button"
+                                  onClick={() => setPackLetterLayout(tpl.id)}
+                                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all ${
+                                    packLetterLayout === tpl.id
+                                      ? 'border-[#C9A24D] bg-[#C9A24D]/15 text-[#0F172A]'
+                                      : 'border-slate-200 text-[#64748B]'
+                                  }`}
+                                >
+                                  {tpl.name}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadPackLetterPdf()}
+                                disabled={packLetterExporting !== null}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-2 text-xs font-bold text-[#0F172A]"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                Lettre PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadPackLetterWord()}
+                                disabled={packLetterExporting !== null}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-bold text-white"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Lettre Word
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Community Invitation on Unlocked CV Page */}
                       <div className="rounded-xl border border-[#C9A24D]/45 bg-[#0F172A] text-white p-3.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -1704,9 +2036,22 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           Choisissez votre formule de téléchargement
                         </h3>
                         <div className="space-y-2">
-                          {activeOffers.map((offer) => {
+                          {fallbackOfferList.map((offer) => {
                             const active = offer.id === chosenOffer?.id;
-                            const disp = getOfferPriceDisplay(offer.priceAmount, commerce);
+                            const isPack = resolveOfferKind(offer) === 'pack';
+                            const offerQuote =
+                              promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
+                                ? promoQuote.offerPrices[offer.id]
+                                : null;
+                            const offerDiscounted = Boolean(
+                              offerQuote &&
+                                offerQuote.appliedPriceAmount < offerQuote.normalPriceAmount
+                            );
+                            const normalDisp = getOfferPriceDisplay(offer.priceAmount, commerce);
+                            const effectiveDisp = getOfferPriceDisplay(
+                              offerQuote ? offerQuote.appliedPriceAmount : offer.priceAmount,
+                              commerce
+                            );
                             return (
                               <button
                                 key={offer.id}
@@ -1714,6 +2059,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 onClick={() => {
                                   setSelectedOfferId(offer.id);
                                   setShowPaymentBox(true);
+                                  setCreatedOrderLink(null);
                                 }}
                                 className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-all duration-200 min-h-[56px] ${
                                   active
@@ -1722,9 +2068,16 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 }`}
                               >
                                 <div className="min-w-0">
-                                  <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
-                                    {offer.title}
-                                  </p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
+                                      {offer.title}
+                                    </p>
+                                    {isPack && packSavings > 0 && (
+                                      <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 font-mono-tabular">
+                                        Économisez {formatCurrencyAmount(packSavings, commerce.primaryCurrency)}
+                                      </span>
+                                    )}
+                                  </div>
                                   {offer.description && (
                                     <p className="text-[11px] text-[#64748B] truncate mt-0.5">
                                       {offer.description}
@@ -1732,12 +2085,17 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   )}
                                 </div>
                                 <div className="text-right shrink-0">
+                                  {offerDiscounted && (
+                                    <span className="block text-[11px] text-[#64748B] line-through font-mono-tabular">
+                                      {normalDisp.primaryText}
+                                    </span>
+                                  )}
                                   <span className="block text-sm font-extrabold text-[#0F172A] font-mono-tabular">
-                                    {disp.primaryText}
+                                    {effectiveDisp.primaryText}
                                   </span>
-                                  {disp.secondaryText && (
+                                  {effectiveDisp.secondaryText && (
                                     <span className="block text-[10px] text-[#64748B] font-mono-tabular">
-                                      {disp.secondaryText}
+                                      {effectiveDisp.secondaryText}
                                     </span>
                                   )}
                                 </div>
@@ -1746,6 +2104,50 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           })}
                         </div>
                       </div>
+
+                      {isPackSelected && (
+                        <div className="rounded-xl border border-[#C9A24D]/40 bg-[#FFFDF7] p-3.5 space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-[#0F172A]">
+                              Lettre de motivation incluse dans votre Pack
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => setShowPackLetterCard((v) => !v)}
+                              className="text-xs font-semibold text-[#8A661A] hover:underline"
+                            >
+                              {showPackLetterCard ? 'Masquer' : 'Préparer ma lettre'}
+                            </button>
+                          </div>
+                          {showPackLetterCard && (
+                            <div className="space-y-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleGeneratePackLetter()}
+                                disabled={packLetterGenerating}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] px-3 py-1.5 text-[11px] font-semibold text-[#C9A24D] disabled:opacity-60"
+                              >
+                                {packLetterGenerating ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="w-3.5 h-3.5" />
+                                )}
+                                Rédiger la lettre avec l’IA
+                              </button>
+                              {packLetterError && (
+                                <p className="text-[11px] text-rose-700">{packLetterError}</p>
+                              )}
+                              <textarea
+                                rows={4}
+                                value={coverLetter}
+                                onChange={(e) => setCoverLetter(e.target.value)}
+                                placeholder="Votre lettre s'affichera ici. Elle sera téléchargeable en PDF et Word après déblocage."
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-[#0F172A]"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Primary Download / Unlock Button */}
                       <button
@@ -1776,6 +2178,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             </p>
                           </div>
                           <div className="text-right shrink-0">
+                            {hasPromoDiscount && (
+                              <span className="block text-[11px] text-[#64748B] line-through font-mono-tabular">
+                                {normalPriceDisplay.primaryText}
+                              </span>
+                            )}
                             <span className="block text-sm font-extrabold text-[#0F172A] font-mono-tabular">
                               {priceDisplay.primaryText}
                             </span>
@@ -1787,6 +2194,18 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           </div>
                         </div>
 
+                        <PromoCodeInput
+                          offer={chosenOffer}
+                          commerce={commerce}
+                          activePromoCode={activePromoCode}
+                          promoQuote={promoQuote}
+                          onQuoteChange={(c, q) => {
+                            setCreatedOrderLink(null);
+                            onPromoChange?.(c, q);
+                          }}
+                          user={user}
+                        />
+
                         <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-[#0F172A] whitespace-pre-line leading-relaxed">
                           {commerce.paymentMethodsText}
                         </div>
@@ -1797,21 +2216,43 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           </p>
                         )}
 
+                        {checkoutError && (
+                          <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                            {checkoutError}
+                          </p>
+                        )}
+
+                        {createdOrderLink && (
+                          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2 text-xs text-emerald-900">
+                            <p className="font-semibold">
+                              Commande {createdOrderLink.orderId} enregistrée ({createdOrderLink.appliedPriceText}).
+                            </p>
+                            <a
+                              href={createdOrderLink.whatsappUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 font-bold text-emerald-800 underline"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              Ouvrir WhatsApp avec ma preuve de paiement
+                            </a>
+                          </div>
+                        )}
+
                         <div className="flex flex-col sm:flex-row gap-2">
-                          <a
-                            href={whatsappProofUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() => {
-                              if (user && !currentCvId) {
-                                void handleSaveToAccount(true);
-                              }
-                            }}
-                            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
+                          <button
+                            type="button"
+                            onClick={() => void handleCheckoutAndOpenWhatsapp()}
+                            disabled={checkoutBusy}
+                            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px] disabled:opacity-60"
                           >
-                            <MessageCircle className="w-4 h-4 shrink-0" />
-                            Envoyer la preuve sur WhatsApp
-                          </a>
+                            {checkoutBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                            ) : (
+                              <MessageCircle className="w-4 h-4 shrink-0" />
+                            )}
+                            Envoyer la preuve sur WhatsApp ({priceDisplay.primaryText})
+                          </button>
 
                           {user ? (
                             <button
@@ -2237,6 +2678,27 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
           </div>
         </div>
       )}
+
+      {/* Offscreen Pack Cover Letter Renderer for PDF export */}
+      <div
+        ref={packLetterRef}
+        style={{
+          position: 'fixed',
+          left: '-12000px',
+          top: '0',
+          width: '794px',
+          pointerEvents: 'none',
+          zIndex: -1,
+        }}
+      >
+        <CoverLetterRenderer
+          formData={packLetterFormData}
+          layout={packLetterLayout}
+          accentColor={accentColor}
+          fontFamily={cv.fontFamily || 'sans'}
+          showWatermark={!isUnlocked}
+        />
+      </div>
 
       {/* Interactive Photo Cropper Modal */}
       <PhotoCropModal

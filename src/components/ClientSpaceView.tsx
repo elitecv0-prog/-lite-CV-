@@ -45,6 +45,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { DRAFT_STORAGE_KEY } from './CvWorkspace';
+import { CoverLetterRenderer } from './CoverLetterRenderer';
 import { CvRenderer } from './CvRenderer';
 import { InterviewCoachPanel } from './InterviewCoachPanel';
 import {
@@ -56,6 +57,10 @@ import {
   translateAuthErrorFr,
 } from '../lib/auth';
 import { layoutToDocxMeta } from '../lib/cvDensity';
+import {
+  downloadCoverLetterAsPdf,
+  downloadCoverLetterAsWord,
+} from '../lib/exportCoverLetter';
 import {
   downloadBase64File,
   downloadCvAsPdf,
@@ -75,6 +80,7 @@ import {
   AdaptationSettings,
   AdaptedOfferDoc,
   CommerceSettings,
+  CoverLetterDoc,
   CvData,
   CvTemplate,
   InterviewSessionDoc,
@@ -103,6 +109,7 @@ interface ClientSpaceViewProps {
   adaptationSettings: AdaptationSettings;
   interviewSettings: InterviewSettings;
   savedCvs: UserCvDoc[];
+  coverLetters?: CoverLetterDoc[];
   ownedPrivateLinks: PrivateLinkDoc[];
   adaptedOffers: AdaptedOfferDoc[];
   interviewSessions: InterviewSessionDoc[];
@@ -110,7 +117,9 @@ interface ClientSpaceViewProps {
   onBackHome: () => void;
   onOpenSavedCv: (cvDoc: UserCvDoc, openAdapt?: boolean) => void;
   onOpenPrivateLink: (token: string, openAdapt?: boolean) => void;
+  onOpenCoverLetter?: (letterId?: string) => void;
   onDeleteSavedCv: (id: string) => Promise<void>;
+  onDeleteCoverLetter?: (id: string) => Promise<void>;
   onAccountDeleted: () => void;
 }
 
@@ -177,6 +186,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   adaptationSettings,
   interviewSettings,
   savedCvs,
+  coverLetters = [],
   ownedPrivateLinks,
   adaptedOffers,
   interviewSessions,
@@ -184,7 +194,9 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   onBackHome,
   onOpenSavedCv,
   onOpenPrivateLink,
+  onOpenCoverLetter,
   onDeleteSavedCv,
+  onDeleteCoverLetter,
   onAccountDeleted,
 }) => {
   const [activeTab, setActiveTab] = useState<ClientSpaceTab>('cvs');
@@ -197,13 +209,15 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   const [authError, setAuthError] = useState('');
   const [authInfo, setAuthInfo] = useState('');
 
-  // Offscreen CV renderer for PDF export
+  // Offscreen CV & Cover Letter renderers for PDF export
   const [offscreenTarget, setOffscreenTarget] = useState<{
     cv: CvData;
     template: CvTemplate;
     accentColor: string;
   } | null>(null);
   const offscreenRef = useRef<HTMLDivElement | null>(null);
+  const [offscreenLetterTarget, setOffscreenLetterTarget] = useState<CoverLetterDoc | null>(null);
+  const offscreenLetterRef = useRef<HTMLDivElement | null>(null);
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState('');
 
@@ -698,6 +712,41 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
     }
   };
 
+  const handleDownloadLetterPdf = async (letter: CoverLetterDoc) => {
+    if (letter.status !== 'unlocked') return;
+    const key = `letter-pdf:${letter.id}`;
+    setDownloadingKey(key);
+    try {
+      setOffscreenLetterTarget(letter);
+      await new Promise((r) => setTimeout(r, 150));
+      if (offscreenLetterRef.current) {
+        const slug = `${letter.title || 'lettre-motivation'}.pdf`;
+        await downloadCoverLetterAsPdf(offscreenLetterRef.current, slug);
+      }
+    } finally {
+      setOffscreenLetterTarget(null);
+      setDownloadingKey(null);
+    }
+  };
+
+  const handleDownloadLetterWord = async (letter: CoverLetterDoc) => {
+    if (letter.status !== 'unlocked') return;
+    const key = `letter-word:${letter.id}`;
+    setDownloadingKey(key);
+    try {
+      const slug = `${letter.title || 'lettre-motivation'}.docx`;
+      await downloadCoverLetterAsWord({
+        formData: letter.formData,
+        layout: letter.layout || 'classic',
+        accentColor: letter.accentColor || '#0F172A',
+        fontFamily: letter.fontFamily || 'sans',
+        fileName: slug,
+      });
+    } finally {
+      setDownloadingKey(null);
+    }
+  };
+
   const handleRequestRecharge = async (item: UnifiedClientCv) => {
     const key = `${item.kind}:${item.id}`;
     if (
@@ -1178,6 +1227,124 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                 })}
               </div>
             )}
+
+            {/* Standalone Cover Letters Section */}
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-[#0F172A] font-display">
+                    Mes lettres de motivation ({coverLetters.length})
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Lettres rédigées avec le studio Lettre de motivation.
+                  </p>
+                </div>
+                {onOpenCoverLetter && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCoverLetter()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-bold text-[#C9A24D] shadow-2xs transition-all"
+                  >
+                    + Nouvelle lettre
+                  </button>
+                )}
+              </div>
+
+              {coverLetters.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-slate-200 p-6 text-center text-xs text-[#64748B]">
+                  Aucune lettre de motivation enregistrée pour le moment.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {coverLetters.map((letter) => {
+                    const unlocked = letter.status === 'unlocked';
+                    const pdfBusy = downloadingKey === `letter-pdf:${letter.id}`;
+                    const wordBusy = downloadingKey === `letter-word:${letter.id}`;
+                    return (
+                      <div
+                        key={letter.id}
+                        className="rounded-2xl bg-white border border-slate-200/90 p-5 shadow-xs space-y-3 flex flex-col justify-between"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-bold text-[#0F172A] font-display truncate">
+                              {letter.title || letter.formData?.targetJobTitle || 'Lettre de motivation'}
+                            </h4>
+                            <p className="text-xs text-[#64748B] truncate mt-0.5">
+                              {letter.formData?.companyName || 'Entreprise ciblée'}
+                            </p>
+                          </div>
+                          <span
+                            className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                              unlocked
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {unlocked ? 'Débloquée' : 'En attente de paiement'}
+                          </span>
+                        </div>
+
+                        <div className="space-y-2 pt-2 border-t border-slate-100">
+                          {unlocked && (
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadLetterPdf(letter)}
+                                disabled={downloadingKey !== null}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-2 text-xs font-bold text-[#0F172A]"
+                              >
+                                {pdfBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
+                                PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadLetterWord(letter)}
+                                disabled={downloadingKey !== null}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-bold text-white"
+                              >
+                                {wordBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5" />
+                                )}
+                                Word
+                              </button>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2">
+                            {onOpenCoverLetter && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenCoverLetter(letter.id)}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-[#F8FAFC] px-3 py-2 text-xs font-semibold text-[#0F172A]"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-[#9A7420]" />
+                                {unlocked ? 'Modifier / Télécharger' : 'Ouvrir / Payer'}
+                              </button>
+                            )}
+                            {onDeleteCoverLetter && (
+                              <button
+                                type="button"
+                                onClick={() => void onDeleteCoverLetter(letter.id)}
+                                title="Supprimer cette lettre"
+                                className="p-2 rounded-xl border border-slate-200 text-[#64748B] hover:text-rose-600 hover:border-rose-200 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1808,20 +1975,54 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
               <div className="rounded-2xl bg-white border border-slate-200/90 p-5 space-y-3 shadow-xs">
                 <h3 className="text-sm font-bold text-[#0F172A]">Commandes enregistrées</h3>
                 <div className="space-y-2">
-                  {orders.map((ord) => (
-                    <div
-                      key={ord.id}
-                      className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
-                    >
-                      <div>
-                        <p className="font-bold text-[#0F172A]">{ord.offerTitle}</p>
-                        <p className="text-[11px] text-[#64748B]">
-                          {ord.method} · {formatFrDate(ord.createdAt)}
-                        </p>
+                  {orders.map((ord) => {
+                    const hasDiscount =
+                      typeof ord.normalPriceAmount === 'number' &&
+                      typeof ord.appliedPriceAmount === 'number' &&
+                      ord.appliedPriceAmount < ord.normalPriceAmount;
+                    return (
+                      <div
+                        key={ord.id}
+                        className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-bold text-[#0F172A]">{ord.offerTitle}</p>
+                            {ord.promoCode && (
+                              <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                Code {ord.promoCode}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#64748B]">
+                            {ord.method} · {formatFrDate(ord.createdAt)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="text-right font-mono-tabular">
+                            {hasDiscount && (
+                              <span className="line-through text-[#64748B] mr-1.5">
+                                {formatCurrencyAmount(
+                                  ord.normalPriceAmount!,
+                                  commerce.primaryCurrency
+                                )}
+                              </span>
+                            )}
+                            <span className="font-bold text-[#0F172A]">{ord.priceLabel}</span>
+                          </div>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                              ord.status === 'unlocked'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {ord.status === 'unlocked' ? 'Débloquée' : 'En attente'}
+                          </span>
+                        </div>
                       </div>
-                      <span className="font-bold text-[#0F172A]">{ord.priceLabel}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -2022,6 +2223,29 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
             }
             fixedA4Width
             cvRef={offscreenRef}
+          />
+        </div>
+      )}
+
+      {/* Offscreen Cover Letter Renderer for clean PDF exports from Client Space */}
+      {offscreenLetterTarget && (
+        <div
+          ref={offscreenLetterRef}
+          style={{
+            position: 'fixed',
+            left: '-12000px',
+            top: '0',
+            width: '794px',
+            pointerEvents: 'none',
+            zIndex: -1,
+          }}
+        >
+          <CoverLetterRenderer
+            formData={offscreenLetterTarget.formData}
+            layout={offscreenLetterTarget.layout || 'classic'}
+            accentColor={offscreenLetterTarget.accentColor || '#0F172A'}
+            fontFamily={offscreenLetterTarget.fontFamily || 'sans'}
+            showWatermark={false}
           />
         </div>
       )}

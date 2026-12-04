@@ -24,8 +24,10 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Tag,
+  Ticket,
   Trash2,
   Unlock,
   Users,
@@ -52,6 +54,7 @@ import {
   ACCENT_PALETTE,
   DEFAULT_ADAPTATION_SETTINGS,
   DEFAULT_INTERVIEW_SETTINGS,
+  DEFAULT_OFFERS,
   EMPTY_CV_DATA,
 } from '../data/templates';
 import {
@@ -84,7 +87,15 @@ import {
   OperationType,
   tryUploadToFirebaseStorage,
 } from '../lib/firebase';
-import { formatCurrencyAmount, getOfferPriceDisplay } from '../lib/pricing';
+import {
+  buildWhatsAppUrl,
+  computePackSavings,
+  formatCurrencyAmount,
+  getOfferPriceDisplay,
+  isValidPromoCodeFormat,
+  normalizePromoCode,
+  resolveOfferKind,
+} from '../lib/pricing';
 import {
   formatDatetimeLocalValue,
   isPrivateLinkExpired,
@@ -101,6 +112,7 @@ import {
   AdaptationLogEntry,
   AdaptationSettings,
   CommerceSettings,
+  CoverLetterDoc,
   CurrencyCode,
   CvData,
   CvTemplate,
@@ -108,7 +120,11 @@ import {
   InterviewSessionDoc,
   InterviewSettings,
   OfferItem,
+  OfferKind,
+  PaymentOrderDoc,
   PrivateLinkDoc,
+  PromoCodeDoc,
+  PromoPricingMode,
   PublicStatsDoc,
   SlideItem,
   TemplateCategory,
@@ -131,6 +147,8 @@ interface AdminDashboardProps {
 
 type AdminTab =
   | 'links'
+  | 'orders'
+  | 'promos'
   | 'clients'
   | 'adaptations'
   | 'interviews'
@@ -210,11 +228,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
   const [offerTitle, setOfferTitle] = useState('');
   const [offerDesc, setOfferDesc] = useState('');
-  const [offerPriceAmount, setOfferPriceAmount] = useState<number>(2500);
+  const [offerPriceAmount, setOfferPriceAmount] = useState<number>(1500);
+  const [offerKindInput, setOfferKindInput] = useState<OfferKind>('cv');
   const [offerFeatures, setOfferFeatures] = useState('');
   const [offerIncludeWord, setOfferIncludeWord] = useState(true);
   const [offerIncludeLetter, setOfferIncludeLetter] = useState(false);
   const [savingOffer, setSavingOffer] = useState(false);
+  const [resettingOffers, setResettingOffers] = useState(false);
+
+  // Promo Codes Management State
+  const [promoCodesList, setPromoCodesList] = useState<PromoCodeDoc[]>([]);
+  const [editingPromoCode, setEditingPromoCode] = useState<string | null>(null);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoActiveInput, setPromoActiveInput] = useState(true);
+  const [promoStartInput, setPromoStartInput] = useState('');
+  const [promoEndInput, setPromoEndInput] = useState('');
+  const [promoMaxTotalInput, setPromoMaxTotalInput] = useState('');
+  const [promoMaxClientInput, setPromoMaxClientInput] = useState('');
+  const [promoPricingMode, setPromoPricingMode] = useState<PromoPricingMode>('fixed_prices');
+  const [promoFixedOfferPrices, setPromoFixedOfferPrices] = useState<Record<string, string>>({});
+  const [promoPercentInput, setPromoPercentInput] = useState('20');
+  const [promoFixedDiscountInput, setPromoFixedDiscountInput] = useState('500');
+  const [promoAppliesToIds, setPromoAppliesToIds] = useState<string[]>([]);
+  const [promoDescInput, setPromoDescInput] = useState('');
+  const [savingPromo, setSavingPromo] = useState(false);
+  const [promoError, setPromoError] = useState('');
+  const [promoNotice, setPromoNotice] = useState('');
+  const [copiedPromoCode, setCopiedPromoCode] = useState<string | null>(null);
+  const [expandedPromoOrders, setExpandedPromoOrders] = useState<string | null>(null);
+
+  // Orders & Standalone Cover Letters Management State
+  const [adminOrders, setAdminOrders] = useState<PaymentOrderDoc[]>([]);
+  const [adminCoverLetters, setAdminCoverLetters] = useState<CoverLetterDoc[]>([]);
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'pending' | 'unlocked'>('all');
+  const [orderUnlockBusyId, setOrderUnlockBusyId] = useState<string | null>(null);
+  const [orderNotice, setOrderNotice] = useState('');
+  const [tamperedOrderIds, setTamperedOrderIds] = useState<Record<string, boolean>>({});
 
   // Commerce (Devises & Paiement) Form
   const [primaryCurrency, setPrimaryCurrency] = useState<CurrencyCode>(commerce.primaryCurrency);
@@ -482,14 +532,120 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     );
 
+    const unsubOrders = onSnapshot(
+      collection(db, 'orders'),
+      (snap) => {
+        const rows: PaymentOrderDoc[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<PaymentOrderDoc, 'id'>),
+            id: d.id,
+          }))
+          .sort(
+            (a, b) =>
+              (parseTimestampMs(b.createdAt) || 0) - (parseTimestampMs(a.createdAt) || 0)
+          );
+        setAdminOrders(rows);
+      },
+      () => {}
+    );
+
+    const unsubPromos = onSnapshot(
+      collection(db, 'promoCodes'),
+      (snap) => {
+        const rows: PromoCodeDoc[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<PromoCodeDoc, 'id'>),
+            id: d.id,
+            code: (d.data() as Partial<PromoCodeDoc>).code || d.id,
+          }))
+          .sort(
+            (a, b) =>
+              (parseTimestampMs(b.createdAt) || 0) - (parseTimestampMs(a.createdAt) || 0)
+          );
+        setPromoCodesList(rows);
+      },
+      () => {}
+    );
+
+    const unsubLetters = onSnapshot(
+      collection(db, 'coverLetters'),
+      (snap) => {
+        const rows: CoverLetterDoc[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<CoverLetterDoc, 'id'>),
+            id: d.id,
+          }))
+          .sort(
+            (a, b) =>
+              (parseTimestampMs(b.updatedAt) || parseTimestampMs(b.createdAt) || 0) -
+              (parseTimestampMs(a.updatedAt) || parseTimestampMs(a.createdAt) || 0)
+          );
+        setAdminCoverLetters(rows);
+      },
+      () => {}
+    );
+
     return () => {
       unsubLinks();
       unsubCvs();
       unsubPublicStats();
       unsubClients();
       unsubInterviewSessions();
+      unsubOrders();
+      unsubPromos();
+      unsubLetters();
     };
   }, [isVerifiedAdmin]);
+
+  // Verify order server seals whenever orders change
+  useEffect(() => {
+    if (!isVerifiedAdmin || !user || adminOrders.length === 0) {
+      setTamperedOrderIds({});
+      return;
+    }
+    const sealedOrders = adminOrders.filter((o) => Boolean(o.serverSeal));
+    if (sealedOrders.length === 0) return;
+    let cancelled = false;
+    const verify = async () => {
+      try {
+        const token = await user.getIdToken();
+        const resp = await fetch('/api/admin/verify-orders', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            orders: sealedOrders.slice(0, 60).map((o) => ({
+              id: o.id,
+              offerId: o.offerId,
+              normalPriceAmount: o.normalPriceAmount ?? o.appliedPriceAmount ?? 0,
+              appliedPriceAmount: o.appliedPriceAmount ?? 0,
+              promoCode: o.promoCode || '',
+              serverSeal: o.serverSeal,
+            })),
+          }),
+        });
+        if (!resp.ok) return;
+        const json = (await resp.json()) as {
+          verified?: Record<string, boolean>;
+        };
+        if (!cancelled && json.verified) {
+          const flagged: Record<string, boolean> = {};
+          Object.entries(json.verified).forEach(([oid, valid]) => {
+            if (!valid) flagged[oid] = true;
+          });
+          setTamperedOrderIds(flagged);
+        }
+      } catch {
+        // Ignore network errors
+      }
+    };
+    void verify();
+    return () => {
+      cancelled = true;
+    };
+  }, [isVerifiedAdmin, user, adminOrders]);
 
   const handleAdminEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1211,7 +1367,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           .slice(0, 8),
         active: true,
         includeWord: offerIncludeWord,
-        includeCoverLetter: offerIncludeLetter,
+        includeCoverLetter: offerIncludeLetter || offerKindInput === 'cover_letter' || offerKindInput === 'pack',
+        offerKind: offerKindInput,
         sortOrder: editingOfferId
           ? offers.find((o) => o.id === editingOfferId)?.sortOrder || offers.length + 1
           : offers.length + 1,
@@ -1220,12 +1377,266 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEditingOfferId(null);
       setOfferTitle('');
       setOfferDesc('');
-      setOfferPriceAmount(2500);
+      setOfferPriceAmount(1500);
+      setOfferKindInput('cv');
       setOfferFeatures('');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'offers');
     } finally {
       setSavingOffer(false);
+    }
+  };
+
+  const handleResetDefaultOffers = async () => {
+    setResettingOffers(true);
+    try {
+      const existingSnap = await getDocs(collection(db, 'offers'));
+      const defaultIds = new Set(DEFAULT_OFFERS.map((o) => o.id));
+      await Promise.all(
+        existingSnap.docs
+          .filter((d) => !defaultIds.has(d.id))
+          .map((d) => deleteDoc(d.ref))
+      );
+      await Promise.all(
+        DEFAULT_OFFERS.map((o) =>
+          setDoc(doc(db, 'offers', o.id), {
+            title: o.title,
+            description: o.description,
+            priceLabel: formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency),
+            priceAmount: o.priceAmount,
+            features: o.features,
+            active: true,
+            includeWord: o.includeWord,
+            includeCoverLetter: o.includeCoverLetter,
+            offerKind: o.offerKind || resolveOfferKind(o),
+            sortOrder: o.sortOrder,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'offers');
+    } finally {
+      setResettingOffers(false);
+    }
+  };
+
+  const handleSavePromoCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user) return;
+    setPromoError('');
+    setPromoNotice('');
+
+    const code = normalizePromoCode(promoCodeInput);
+    if (!isValidPromoCodeFormat(code)) {
+      setPromoError('Utilisez entre 2 et 32 lettres, chiffres, tirets ou underscores (ex : LANCEMENT).');
+      return;
+    }
+
+    const fixedOfferPrices: Record<string, number> = {};
+    if (promoPricingMode === 'fixed_prices') {
+      Object.entries(promoFixedOfferPrices).forEach(([oid, val]) => {
+        const trimmed = String(val || '').trim();
+        if (trimmed !== '') {
+          const parsed = Number(trimmed);
+          if (Number.isFinite(parsed) && parsed >= 0) {
+            fixedOfferPrices[oid] = Math.round(parsed);
+          }
+        }
+      });
+      if (Object.keys(fixedOfferPrices).length === 0) {
+        setPromoError('Indiquez un prix promo pour au moins une offre.');
+        return;
+      }
+    }
+
+    const discountValue =
+      promoPricingMode === 'percent_discount'
+        ? Math.max(0, Math.min(100, Number(promoPercentInput) || 0))
+        : promoPricingMode === 'fixed_discount'
+        ? Math.max(0, Math.round(Number(promoFixedDiscountInput) || 0))
+        : 0;
+
+    const maxTotalNum = promoMaxTotalInput.trim()
+      ? Math.max(1, Math.floor(Number(promoMaxTotalInput) || 0))
+      : null;
+    const maxClientNum = promoMaxClientInput.trim()
+      ? Math.max(1, Math.floor(Number(promoMaxClientInput) || 0))
+      : null;
+
+    const startIso = promoStartInput ? new Date(promoStartInput).toISOString() : null;
+    const endIso = promoEndInput ? new Date(promoEndInput).toISOString() : null;
+
+    setSavingPromo(true);
+    try {
+      const token = await user.getIdToken();
+      const hashResp = await fetch('/api/admin/promo-hash', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ codes: [code] }),
+      });
+      const hashJson = (await hashResp.json()) as {
+        hashes?: Record<string, string>;
+        error?: string;
+      };
+      const hmacHex = hashJson.hashes?.[code];
+      if (!hashResp.ok || !hmacHex) {
+        throw new Error(hashJson.error || 'Impossible de sécuriser le code promo.');
+      }
+      const existingPromo = promoCodesList.find((p) => p.code === code);
+      const appliesList =
+        promoPricingMode === 'fixed_prices'
+          ? Object.keys(fixedOfferPrices)
+          : promoAppliesToIds;
+
+      const promoPayload = {
+        code,
+        hmacHex,
+        active: promoActiveInput,
+        startAt: startIso,
+        endAt: endIso,
+        maxTotalUses: maxTotalNum,
+        maxUsesPerClient: maxClientNum,
+        pricingMode: promoPricingMode,
+        fixedOfferPrices,
+        discountValue,
+        applicableOfferIds: appliesList,
+        description: promoDescInput.trim().slice(0, 240),
+        usedCount: existingPromo?.usedCount || 0,
+        createdAt: existingPromo?.createdAt || serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(doc(db, 'promoCodes', code), promoPayload);
+      await setDoc(doc(db, 'promoLookups', hmacHex), {
+        hmacHex,
+        code,
+        active: promoActiveInput,
+        startAt: startIso,
+        endAt: endIso,
+        maxTotalUses: maxTotalNum,
+        maxUsesPerClient: maxClientNum,
+        pricingMode: promoPricingMode,
+        fixedOfferPrices,
+        discountValue,
+        applicableOfferIds: appliesList,
+        updatedAt: serverTimestamp(),
+      });
+
+      setPromoNotice(`Code ${code} enregistré !`);
+      setTimeout(() => setPromoNotice(''), 3000);
+      setEditingPromoCode(null);
+      setPromoCodeInput('');
+      setPromoActiveInput(true);
+      setPromoStartInput('');
+      setPromoEndInput('');
+      setPromoMaxTotalInput('');
+      setPromoMaxClientInput('');
+      setPromoPricingMode('fixed_prices');
+      setPromoFixedOfferPrices({});
+      setPromoAppliesToIds([]);
+      setPromoDescInput('');
+    } catch (err) {
+      setPromoError(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const handleTogglePromoActive = async (promo: PromoCodeDoc) => {
+    const nextActive = !promo.active;
+    try {
+      await updateDoc(doc(db, 'promoCodes', promo.code), {
+        active: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+      if (promo.hmacHex) {
+        await updateDoc(doc(db, 'promoLookups', promo.hmacHex), {
+          active: nextActive,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `promoCodes/${promo.code}`);
+    }
+  };
+
+  const handleDeletePromo = async (promo: PromoCodeDoc) => {
+    try {
+      await deleteDoc(doc(db, 'promoCodes', promo.code));
+      if (promo.hmacHex) {
+        await deleteDoc(doc(db, 'promoLookups', promo.hmacHex)).catch(() => {});
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `promoCodes/${promo.code}`);
+    }
+  };
+
+  const handleUnlockOrder = async (ord: PaymentOrderDoc) => {
+    setOrderUnlockBusyId(ord.id);
+    setOrderNotice('');
+    try {
+      await updateDoc(doc(db, 'orders', ord.id), {
+        status: 'unlocked',
+        unlockedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (ord.targetType === 'coverLetter' || ord.coverLetterId) {
+        const lid = ord.coverLetterId || ord.cvId;
+        if (lid) {
+          await updateDoc(doc(db, 'coverLetters', lid), {
+            status: 'unlocked',
+            unlockedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } else if (ord.targetType === 'privateLink' && ord.cvId) {
+        const matchedLink = privateLinks.find((l) => l.token === ord.cvId);
+        if (matchedLink) {
+          await unlockCvAtomically({
+            sourceType: 'privateLink',
+            sourceId: matchedLink.token,
+            clientName: matchedLink.clientName || ord.clientName || 'Client',
+            clientEmail: matchedLink.cvData?.email || ord.userEmail || '',
+            templateId: matchedLink.templateId,
+          });
+        }
+      } else if (ord.targetType === 'userCv' && ord.cvId) {
+        const matchedCv = clientCvs.find((c) => c.id === ord.cvId);
+        if (matchedCv) {
+          await unlockCvAtomically({
+            sourceType: 'userCv',
+            sourceId: matchedCv.id,
+            clientName: matchedCv.cvData?.fullName || ord.clientName || matchedCv.title || 'Client',
+            clientEmail: matchedCv.cvData?.email || matchedCv.userEmail || ord.userEmail || '',
+            templateId: matchedCv.templateId,
+          });
+        }
+      }
+
+      setOrderNotice(`Commande ${ord.id} débloquée avec succès !`);
+      setTimeout(() => setOrderNotice(''), 3500);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `orders/${ord.id}`);
+    } finally {
+      setOrderUnlockBusyId(null);
+    }
+  };
+
+  const handleToggleCoverLetterLock = async (letter: CoverLetterDoc) => {
+    const nextStatus = letter.status === 'unlocked' ? 'locked' : 'unlocked';
+    try {
+      await updateDoc(doc(db, 'coverLetters', letter.id), {
+        status: nextStatus,
+        ...(nextStatus === 'unlocked' ? { unlockedAt: serverTimestamp() } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `coverLetters/${letter.id}`);
     }
   };
 
@@ -1878,11 +2289,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           privateLinks.filter((l) => l.rechargeRequested).length +
           clientCvs.filter((c) => c.rechargeRequested).length;
         const pendingEvalCount = interviewSessionsList.filter((s) => s.rechargeRequested).length;
+        const pendingOrdersCount = adminOrders.filter((o) => o.status !== 'unlocked').length;
         return (
           <div className="bg-white border-b border-slate-200 px-4">
             <div className="max-w-7xl mx-auto flex gap-2 overflow-x-auto no-scrollbar">
               {[
                 { id: 'links', label: `Liens privés (${privateLinks.length})`, icon: Link2 },
+                {
+                  id: 'orders',
+                  label:
+                    pendingOrdersCount > 0
+                      ? `Commandes (${pendingOrdersCount} à débloquer)`
+                      : `Commandes (${adminOrders.length})`,
+                  icon: ShoppingBag,
+                },
+                { id: 'promos', label: `Codes promo (${promoCodesList.length})`, icon: Ticket },
                 { id: 'clients', label: `Clients & Communauté (${unlockedClients.length})`, icon: Users },
                 {
                   id: 'adaptations',
@@ -3450,6 +3871,659 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           );
         })()}
 
+        {/* TAB: COMMANDES & DÉBLOCAGE */}
+        {activeTab === 'orders' && (() => {
+          const term = orderSearch.trim().toLowerCase();
+          const filteredOrders = adminOrders.filter((ord) => {
+            if (orderStatusFilter === 'pending' && ord.status === 'unlocked') return false;
+            if (orderStatusFilter === 'unlocked' && ord.status !== 'unlocked') return false;
+            if (!term) return true;
+            return (
+              (ord.clientName || '').toLowerCase().includes(term) ||
+              (ord.userEmail || '').toLowerCase().includes(term) ||
+              (ord.clientContact || '').toLowerCase().includes(term) ||
+              (ord.offerTitle || '').toLowerCase().includes(term) ||
+              (ord.promoCode || '').toLowerCase().includes(term) ||
+              ord.id.toLowerCase().includes(term)
+            );
+          });
+
+          return (
+            <div className="space-y-6">
+              <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 font-display">
+                      Commandes clients & validation des paiements
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Vérifiez le montant exact calculé côté serveur, le code promo éventuel, puis débloquez en un clic.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="search"
+                      value={orderSearch}
+                      onChange={(e) => setOrderSearch(e.target.value)}
+                      placeholder="Rechercher nom, code, e-mail..."
+                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                    />
+                    <select
+                      value={orderStatusFilter}
+                      onChange={(e) =>
+                        setOrderStatusFilter(e.target.value as 'all' | 'pending' | 'unlocked')
+                      }
+                      className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold"
+                    >
+                      <option value="all">Toutes ({adminOrders.length})</option>
+                      <option value="pending">
+                        En attente ({adminOrders.filter((o) => o.status !== 'unlocked').length})
+                      </option>
+                      <option value="unlocked">
+                        Débloquées ({adminOrders.filter((o) => o.status === 'unlocked').length})
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                {orderNotice && (
+                  <p className="text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    {orderNotice}
+                  </p>
+                )}
+
+                {filteredOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center">
+                    Aucune commande trouvée.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {filteredOrders.map((ord) => {
+                      const isUnlocked = ord.status === 'unlocked';
+                      const appliedAmt =
+                        typeof ord.appliedPriceAmount === 'number' ? ord.appliedPriceAmount : 0;
+                      const normalAmt =
+                        typeof ord.normalPriceAmount === 'number'
+                          ? ord.normalPriceAmount
+                          : appliedAmt;
+                      const hasPromo = Boolean(ord.promoCode) || appliedAmt < normalAmt;
+                      const tampered = Boolean(tamperedOrderIds[ord.id]);
+                      return (
+                        <div
+                          key={ord.id}
+                          className="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-slate-900">
+                                {ord.clientName || 'Client Elite CV'}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-semibold text-blue-700">
+                                {ord.offerTitle}
+                              </span>
+                              {ord.promoCode && (
+                                <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  Code {ord.promoCode}
+                                </span>
+                              )}
+                              {tampered && (
+                                <span className="rounded-md bg-rose-50 border border-rose-200 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                  Sceau serveur invalide
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {ord.userEmail || ord.clientContact || 'Contact non précisé'} ·{' '}
+                              Réf : <span className="font-mono-tabular">{ord.id}</span>
+                              {ord.targetType ? ` · Cible : ${ord.targetType}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <div className="text-right font-mono-tabular">
+                              {hasPromo && (
+                                <div className="text-[10px] text-slate-400 line-through">
+                                  Normal : {formatCurrencyAmount(normalAmt, commerce.primaryCurrency)}
+                                </div>
+                              )}
+                              <div className="font-bold text-slate-900">
+                                À encaisser :{' '}
+                                {formatCurrencyAmount(appliedAmt, commerce.primaryCurrency)}
+                              </div>
+                            </div>
+
+                            {isUnlocked ? (
+                              <span className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 font-bold text-emerald-800">
+                                <Check className="w-3.5 h-3.5" />
+                                Débloquée
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlockOrder(ord)}
+                                disabled={orderUnlockBusyId === ord.id}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3.5 py-2 font-bold text-white shadow-xs disabled:opacity-50"
+                              >
+                                {orderUnlockBusyId === ord.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Unlock className="w-3.5 h-3.5" />
+                                )}
+                                Débloquer
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Standalone Cover Letters direct lock/unlock control */}
+              <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
+                <h3 className="text-sm font-bold text-slate-900 font-display">
+                  Lettres de motivation seules enregistrées ({adminCoverLetters.length})
+                </h3>
+                {adminCoverLetters.length === 0 ? (
+                  <p className="text-xs text-slate-500">Aucune lettre enregistrée.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {adminCoverLetters.map((letter) => {
+                      const unlocked = letter.status === 'unlocked';
+                      return (
+                        <div
+                          key={letter.id}
+                          className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-900">
+                              {letter.formData?.fullName || letter.title} —{' '}
+                              {letter.formData?.targetJobTitle || 'Lettre'}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {letter.formData?.companyName || 'Entreprise'} ·{' '}
+                              {letter.userEmail || letter.id}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleCoverLetterLock(letter)}
+                            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 font-bold border ${
+                              unlocked
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                                : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            {unlocked ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5" />
+                                Débloquée
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5" />
+                                Débloquer
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* TAB: CODES PROMO */}
+        {activeTab === 'promos' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <form
+              onSubmit={handleSavePromoCode}
+              className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 space-y-3.5"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  {editingPromoCode ? `Modifier ${editingPromoCode}` : 'Créer un code promo'}
+                </h2>
+                {editingPromoCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPromoCode(null);
+                      setPromoCodeInput('');
+                      setPromoFixedOfferPrices({});
+                      setPromoAppliesToIds([]);
+                    }}
+                    className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                  >
+                    Nouveau
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Code promo *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingPromoCode)}
+                    value={promoCodeInput}
+                    onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Ex : LANCEMENT"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold uppercase tracking-wide"
+                  />
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={promoActiveInput}
+                      onChange={(e) => setPromoActiveInput(e.target.checked)}
+                    />
+                    Code actif
+                  </label>
+                </div>
+              </div>
+
+              <input
+                type="text"
+                value={promoDescInput}
+                onChange={(e) => setPromoDescInput(e.target.value)}
+                placeholder="Note affichée (ex : Offre de lancement -500 FCFA)"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+              />
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Début (facultatif)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={promoStartInput}
+                    onChange={(e) => setPromoStartInput(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Fin / Expiration (facultatif)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={promoEndInput}
+                    onChange={(e) => setPromoEndInput(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Max utilisations totales
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Illimité"
+                    value={promoMaxTotalInput}
+                    onChange={(e) => setPromoMaxTotalInput(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Max par client
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Illimité"
+                    value={promoMaxClientInput}
+                    onChange={(e) => setPromoMaxClientInput(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Mode de tarification promo
+                </label>
+                <select
+                  value={promoPricingMode}
+                  onChange={(e) => setPromoPricingMode(e.target.value as PromoPricingMode)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="fixed_prices">
+                    Prix promo exact par offre (Recommandé)
+                  </option>
+                  <option value="fixed_discount">Réduction fixe en {commerce.primaryCurrency}</option>
+                  <option value="percent_discount">Réduction en pourcentage (%)</option>
+                </select>
+              </div>
+
+              {promoPricingMode === 'fixed_prices' ? (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[11px] font-semibold text-slate-700">
+                    Saisissez le prix promo pour les offres concernées (laissez vide si non concernée) :
+                  </p>
+                  {offers.map((o) => (
+                    <div key={o.id} className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-medium text-slate-800">
+                        {o.title} ({formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)})
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Prix promo"
+                        value={promoFixedOfferPrices[o.id] ?? ''}
+                        onChange={(e) =>
+                          setPromoFixedOfferPrices((prev) => ({
+                            ...prev,
+                            [o.id]: e.target.value,
+                          }))
+                        }
+                        className="w-28 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-mono-tabular"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  {promoPricingMode === 'percent_discount' ? (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Réduction (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={promoPercentInput}
+                        onChange={(e) => setPromoPercentInput(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Réduction fixe ({commerce.primaryCurrency})
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={promoFixedDiscountInput}
+                        onChange={(e) => setPromoFixedDiscountInput(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                      />
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-semibold text-slate-700">
+                      Offres ciblées (aucune cochée = toutes les offres) :
+                    </p>
+                    {offers.map((o) => {
+                      const checked = promoAppliesToIds.includes(o.id);
+                      return (
+                        <label key={o.id} className="flex items-center gap-2 text-xs text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setPromoAppliesToIds((prev) => [...prev, o.id]);
+                              } else {
+                                setPromoAppliesToIds((prev) => prev.filter((id) => id !== o.id));
+                              }
+                            }}
+                          />
+                          {o.title}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {promoError && (
+                <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                  {promoError}
+                </p>
+              )}
+              {promoNotice && (
+                <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                  {promoNotice}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingPromo}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 px-4 py-2.5 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {savingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {editingPromoCode ? 'Mettre à jour le code' : 'Enregistrer le code promo'}
+              </button>
+            </form>
+
+            <div className="lg:col-span-7 space-y-3">
+              {promoCodesList.length === 0 ? (
+                <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">
+                  Aucun code promo créé pour le moment.
+                </div>
+              ) : (
+                promoCodesList.map((promo) => {
+                  const promoUrl = `${effectivePublicBase}/?promo=${encodeURIComponent(promo.code)}`;
+                  const ordersForCode = adminOrders.filter(
+                    (o) => normalizePromoCode(o.promoCode || '') === promo.code
+                  );
+                  const totalSaved = ordersForCode.reduce(
+                    (acc, o) => acc + (typeof o.discountAmount === 'number' ? o.discountAmount : 0),
+                    0
+                  );
+                  const isExpanded = expandedPromoOrders === promo.code;
+
+                  return (
+                    <div
+                      key={promo.code}
+                      className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold tracking-wide text-slate-900 font-mono-tabular">
+                              {promo.code}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
+                                promo.active
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {promo.active ? 'Actif' : 'Inactif'}
+                            </span>
+                            <span className="text-xs text-slate-500 font-mono-tabular">
+                              {ordersForCode.length} commande(s)
+                              {promo.maxTotalUses ? ` / max ${promo.maxTotalUses}` : ''}
+                            </span>
+                          </div>
+                          {promo.description && (
+                            <p className="text-xs text-slate-600 mt-0.5">{promo.description}</p>
+                          )}
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            {promo.pricingMode === 'fixed_prices'
+                              ? `Prix fixes sur ${Object.keys(promo.fixedOfferPrices || {}).length} offre(s)`
+                              : promo.pricingMode === 'percent_discount'
+                              ? `-${promo.discountValue || 0}%`
+                              : `-${formatCurrencyAmount(
+                                  promo.discountValue || 0,
+                                  commerce.primaryCurrency
+                                )}`}
+                            {totalSaved > 0
+                              ? ` · Remises accordées : ${formatCurrencyAmount(
+                                  totalSaved,
+                                  commerce.primaryCurrency
+                                )}`
+                              : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(promoUrl);
+                              setCopiedPromoCode(promo.code);
+                              setTimeout(() => setCopiedPromoCode(null), 2000);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            {copiedPromoCode === promo.code ? 'Lien copié !' : 'Générer / Copier le lien'}
+                          </button>
+                          <a
+                            href={buildWhatsAppUrl(
+                              '',
+                              `Profitez de notre offre spéciale avec le code promo ${promo.code} sur Elite CV : ${promoUrl}`
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            WhatsApp
+                          </a>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] font-mono-tabular text-slate-600 truncate">
+                        {promoUrl}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePromoActive(promo)}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {promo.active ? 'Désactiver' : 'Activer'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingPromoCode(promo.code);
+                              setPromoCodeInput(promo.code);
+                              setPromoActiveInput(promo.active);
+                              setPromoStartInput(
+                                promo.startAt
+                                  ? formatDatetimeLocalValue(
+                                      (typeof promo.startAt === 'string'
+                                        ? Date.parse(promo.startAt)
+                                        : parseTimestampMs(promo.startAt)) || Date.now()
+                                    )
+                                  : ''
+                              );
+                              setPromoEndInput(
+                                promo.endAt
+                                  ? formatDatetimeLocalValue(
+                                      (typeof promo.endAt === 'string'
+                                        ? Date.parse(promo.endAt)
+                                        : parseTimestampMs(promo.endAt)) || Date.now()
+                                    )
+                                  : ''
+                              );
+                              setPromoMaxTotalInput(
+                                promo.maxTotalUses ? String(promo.maxTotalUses) : ''
+                              );
+                              setPromoMaxClientInput(
+                                promo.maxUsesPerClient ? String(promo.maxUsesPerClient) : ''
+                              );
+                              setPromoPricingMode(promo.pricingMode || 'fixed_prices');
+                              const strPrices: Record<string, string> = {};
+                              Object.entries(promo.fixedOfferPrices || {}).forEach(([k, v]) => {
+                                strPrices[k] = String(v);
+                              });
+                              setPromoFixedOfferPrices(strPrices);
+                              setPromoPercentInput(
+                                promo.pricingMode === 'percent_discount'
+                                  ? String(promo.discountValue || 0)
+                                  : '0'
+                              );
+                              setPromoFixedDiscountInput(
+                                promo.pricingMode === 'fixed_discount'
+                                  ? String(promo.discountValue || 0)
+                                  : '0'
+                              );
+                              setPromoAppliesToIds(promo.applicableOfferIds || []);
+                              setPromoDescInput(promo.description || '');
+                            }}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Modifier
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPromoOrders(isExpanded ? null : promo.code)
+                            }
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
+                          >
+                            {isExpanded
+                              ? 'Masquer les commandes'
+                              : `Voir les commandes (${ordersForCode.length})`}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeletePromo(promo)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600"
+                          title="Supprimer ce code"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
+                          {ordersForCode.length === 0 ? (
+                            <p className="text-slate-500">Aucune commande n’a encore utilisé ce code.</p>
+                          ) : (
+                            ordersForCode.map((ord) => (
+                              <div
+                                key={ord.id}
+                                className="flex items-center justify-between gap-2 bg-white rounded-lg border border-slate-200 px-2.5 py-1.5"
+                              >
+                                <span className="truncate font-medium text-slate-800">
+                                  {ord.clientName || 'Client'} · {ord.offerTitle}
+                                </span>
+                                <span className="font-mono-tabular font-bold text-slate-900 shrink-0">
+                                  {ord.priceLabel} ({ord.status === 'unlocked' ? 'Débloquée' : 'En attente'})
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
         {/* TAB 2: OFFERS / PRICING */}
         {activeTab === 'offers' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -3466,7 +4540,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <input
                 type="text"
                 required
-                placeholder="Titre (ex: CV + Lettre de motivation)"
+                placeholder="Titre (ex: Pack CV + lettre de motivation)"
                 value={offerTitle}
                 onChange={(e) => setOfferTitle(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
@@ -3480,6 +4554,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Catégorie d’offre
+                </label>
+                <select
+                  value={offerKindInput}
+                  onChange={(e) => setOfferKindInput(e.target.value as OfferKind)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="cover_letter">Lettre de motivation seule</option>
+                  <option value="cv">CV seul</option>
+                  <option value="pack">Pack CV + lettre de motivation</option>
+                  <option value="other">Autre offre (entretien, recharge...)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Montant ({commerce.primaryCurrency})
                 </label>
                 <div className="flex items-center gap-3">
@@ -3487,7 +4576,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="number"
                     min={0}
                     required
-                    placeholder="Ex: 2500"
+                    placeholder="Ex: 1500"
                     value={offerPriceAmount}
                     onChange={(e) => setOfferPriceAmount(Number(e.target.value))}
                     className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
@@ -3537,7 +4626,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setEditingOfferId(null);
                       setOfferTitle('');
                       setOfferDesc('');
-                      setOfferPriceAmount(2500);
+                      setOfferPriceAmount(1500);
+                      setOfferKindInput('cv');
                       setOfferFeatures('');
                     }}
                     className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
@@ -3548,9 +4638,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </form>
 
-            <div className="lg:col-span-7 space-y-2.5">
+            <div className="lg:col-span-7 space-y-3">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    Économie automatique du Pack :{' '}
+                    <span className="font-mono-tabular text-emerald-700">
+                      {formatCurrencyAmount(computePackSavings(offers), commerce.primaryCurrency)}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Calculée : (Prix CV + Prix Lettre) − Prix Pack
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleResetDefaultOffers()}
+                  disabled={resettingOffers}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${resettingOffers ? 'animate-spin' : ''}`} />
+                  Rétablir les 3 offres par défaut (1 000 / 1 500 / 2 000)
+                </button>
+              </div>
+
               {offers.map((o) => {
                 const disp = getOfferPriceDisplay(o.priceAmount, commerce);
+                const kind = resolveOfferKind(o);
                 return (
                   <div
                     key={o.id}
@@ -3567,6 +4681,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             ({disp.secondaryText})
                           </span>
                         )}
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                          {kind === 'cover_letter'
+                            ? 'Lettre seule'
+                            : kind === 'pack'
+                            ? 'Pack'
+                            : kind === 'cv'
+                            ? 'CV'
+                            : 'Autre'}
+                        </span>
                         <span className="text-xs text-slate-400">·</span>
                         <span
                           className={`text-xs font-semibold ${
@@ -3587,6 +4710,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           setOfferTitle(o.title);
                           setOfferDesc(o.description);
                           setOfferPriceAmount(o.priceAmount);
+                          setOfferKindInput(resolveOfferKind(o));
                           setOfferFeatures(o.features.join('\n'));
                           setOfferIncludeWord(o.includeWord);
                           setOfferIncludeLetter(o.includeCoverLetter);

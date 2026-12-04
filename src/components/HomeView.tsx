@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   Mail,
   Maximize2,
   MessageCircle,
@@ -310,6 +311,7 @@ interface HomeViewProps {
   onStartWithTemplate: (template: CvTemplate) => void;
   onOpenPricing: () => void;
   onOpenImport: () => void;
+  onOpenCoverLetter: () => void;
   onOpenHelp: () => void;
   onOpenShare: () => void;
   shareCopied?: boolean;
@@ -330,6 +332,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onStartWithTemplate,
   onOpenPricing,
   onOpenImport,
+  onOpenCoverLetter,
   onOpenHelp,
   onOpenShare,
   shareCopied = false,
@@ -771,17 +774,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   : ''}
               </p>
 
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTemplate(activeTemplate.id);
-                  onStartWithTemplate(activeTemplate);
-                }}
-                className="mt-2 sm:mt-2.5 w-full sm:w-auto sm:min-w-[260px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-6 py-2.5 sm:py-3 text-sm font-bold text-[#0F172A] shadow-sm hover:shadow-md active:scale-[0.98] transition-all duration-200 min-h-[42px] sm:min-h-[46px] whitespace-nowrap"
-              >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                Choisir ce modèle
-              </button>
+              <div className="mt-2 sm:mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 w-full">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectTemplate(activeTemplate.id);
+                    onStartWithTemplate(activeTemplate);
+                  }}
+                  className="w-full sm:w-auto sm:min-w-[220px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-6 py-2.5 sm:py-3 text-sm font-bold text-[#0F172A] shadow-sm hover:shadow-md active:scale-[0.98] transition-all duration-200 min-h-[42px] sm:min-h-[46px] whitespace-nowrap"
+                >
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  Choisir ce modèle
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCoverLetter}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F172A]/20 bg-white hover:bg-[#F8FAFC] hover:border-[#0F172A] px-5 py-2.5 sm:py-3 text-sm font-bold text-[#0F172A] shadow-2xs active:scale-[0.98] transition-all duration-200 min-h-[42px] sm:min-h-[46px] whitespace-nowrap"
+                >
+                  <FileText className="w-4 h-4 shrink-0 text-[#9A7420]" />
+                  Lettre de motivation
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -875,6 +888,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   className="hover:text-[#E2C275] transition-colors duration-200 py-0.5 text-left"
                 >
                   Importer mon CV
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={onOpenCoverLetter}
+                  className="hover:text-[#E2C275] transition-colors duration-200 py-0.5 text-left"
+                >
+                  Lettre de motivation
                 </button>
               </li>
               <li>

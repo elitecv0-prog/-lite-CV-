@@ -1,4 +1,4 @@
-import { CommerceSettings, CurrencyCode } from '../types/cv';
+import { CommerceSettings, CurrencyCode, OfferItem, OfferKind } from '../types/cv';
 
 export function formatCurrencyAmount(amount: number, currency: CurrencyCode): string {
   const safeAmount = Number.isFinite(amount) ? amount : 0;
@@ -67,3 +67,40 @@ export function buildWhatsAppUrl(rawPhone: string, message: string): string {
   const digits = (rawPhone || '+2290154115223').replace(/[^0-9]/g, '');
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
+
+export function resolveOfferKind(offer: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter'>): OfferKind {
+  if (offer.offerKind) return offer.offerKind;
+  const t = (offer.title || '').toLowerCase();
+  const id = (offer.id || '').toLowerCase();
+  if (id.includes('lettre-seule') || (t.includes('lettre') && !t.includes('cv') && !t.includes('pack'))) {
+    return 'cover_letter';
+  }
+  if (offer.includeCoverLetter || t.includes('pack') || (t.includes('cv') && t.includes('lettre'))) {
+    return 'pack';
+  }
+  if (t.includes('entretien') || t.includes('recharge') || id.includes('entretien') || id.includes('recharge')) {
+    return 'other';
+  }
+  return 'cv';
+}
+
+export function computePackSavings(offers: OfferItem[], targetPackOffer?: OfferItem): number {
+  const cvOffer = offers.find((o) => resolveOfferKind(o) === 'cv');
+  const letterOffer = offers.find((o) => resolveOfferKind(o) === 'cover_letter');
+  const packOffer = targetPackOffer || offers.find((o) => resolveOfferKind(o) === 'pack');
+  if (!cvOffer || !letterOffer || !packOffer) return 0;
+  const savings = Number(cvOffer.priceAmount || 0) + Number(letterOffer.priceAmount || 0) - Number(packOffer.priceAmount || 0);
+  return savings > 0 ? savings : 0;
+}
+
+export function normalizePromoCode(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+export function isValidPromoCodeFormat(code: string): boolean {
+  return /^[A-Z0-9_-]{2,40}$/.test(code);
+}
+

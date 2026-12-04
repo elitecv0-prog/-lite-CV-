@@ -107,6 +107,14 @@ export interface HomeSettings {
   updatedAt?: unknown;
 }
 
+export type OfferKind = 'cv' | 'cover_letter' | 'pack' | 'other';
+
+export type CoverLetterLayout =
+  | 'classic'
+  | 'modern-header'
+  | 'sidebar-accent'
+  | 'executive-framed';
+
 export interface OfferItem {
   id: string;
   title: string;
@@ -117,6 +125,7 @@ export interface OfferItem {
   active: boolean;
   includeWord: boolean;
   includeCoverLetter: boolean;
+  offerKind?: OfferKind;
   sortOrder: number;
 }
 
@@ -152,6 +161,7 @@ export interface UserCvDoc {
   offerId?: string;
   cvData: CvData;
   coverLetter?: string;
+  coverLetterLayout?: CoverLetterLayout;
   atsScore?: number;
   adaptationsRemaining?: number;
   rechargesUsed?: number;
@@ -175,6 +185,7 @@ export interface PrivateLinkDoc {
   priceLabel?: string;
   cvData: CvData;
   coverLetter?: string;
+  coverLetterLayout?: CoverLetterLayout;
   hasPdfFile?: boolean;
   hasWordFile?: boolean;
   pdfFileName?: string;
@@ -356,13 +367,103 @@ export interface InterviewSessionDoc {
   updatedAt?: unknown;
 }
 
+export interface CoverLetterFormData {
+  fullName: string;
+  email: string;
+  phone: string;
+  location: string;
+  targetJobTitle: string;
+  companyName: string;
+  recipientName: string;
+  recipientRole: string;
+  jobOfferText: string;
+  clientBackground: string;
+  keyStrengths: string;
+  importedCvSummary?: string;
+  letterDate?: string;
+  subjectLine: string;
+  salutation: string;
+  bodyParagraphs: string[];
+  closingFormula: string;
+}
+
+export interface CoverLetterDoc {
+  id: string;
+  userId: string;
+  isGuest?: boolean;
+  title: string;
+  layout: CoverLetterLayout;
+  accentColor: string;
+  fontFamily: CvFontFamily;
+  status: 'locked' | 'unlocked';
+  offerId?: string;
+  formData: CoverLetterFormData;
+  userEmail?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type PromoPricingMode = 'fixed_prices' | 'percent_discount' | 'fixed_discount';
+
+export interface PromoCodeDoc {
+  id: string;
+  code: string;
+  hmacHex: string;
+  active: boolean;
+  pricingMode: PromoPricingMode;
+  fixedOfferPrices?: Record<string, number>;
+  applicableOfferIds?: string[];
+  discountValue?: number;
+  startAt?: string | null;
+  endAt?: string | null;
+  maxTotalUses?: number | null;
+  maxUsesPerClient?: number | null;
+  usedCount?: number;
+  description?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PromoOfferQuote {
+  normalPriceAmount: number;
+  appliedPriceAmount: number;
+  discountAmount: number;
+  applicable: boolean;
+}
+
+export interface PromoQuoteResult {
+  valid: boolean;
+  code: string;
+  offerId: string;
+  offerTitle: string;
+  normalPriceAmount: number;
+  appliedPriceAmount: number;
+  discountAmount: number;
+  offerPrices?: Record<string, PromoOfferQuote>;
+  error?: string;
+}
+
 export interface PaymentOrderDoc {
   id: string;
   userId: string;
+  clientName?: string;
+  clientContact?: string;
+  userEmail?: string;
+  targetType?: 'userCv' | 'coverLetter' | 'privateLink' | 'other';
   cvId: string;
+  coverLetterId?: string;
   offerId: string;
   offerTitle: string;
+  normalPriceAmount?: number;
+  appliedPriceAmount?: number;
+  discountAmount?: number;
+  promoCode?: string;
   priceLabel: string;
   method: string;
+  status?: 'pending' | 'unlocked' | 'cancelled';
+  serverSeal?: string;
+  unlockedAt?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
 }
+

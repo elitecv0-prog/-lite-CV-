@@ -49,7 +49,18 @@ import {
   buildLanguageRowsFromCv,
   formatLanguageEntry,
 } from '../lib/languageUtils';
-import { buildWhatsAppUrl } from '../lib/pricing';
+import {
+  buildEmptyCoverLetterForm,
+  downloadCoverLetterAsPdf,
+  downloadCoverLetterAsWord,
+  parsePlainCoverLetterText,
+  stringifyCoverLetterFormData,
+} from '../lib/exportCoverLetter';
+import {
+  buildWhatsAppUrl,
+  formatCurrencyAmount,
+  resolveOfferKind,
+} from '../lib/pricing';
 import {
   isPrivateLinkInvalidOrExpired,
   isValidPrivateTokenFormat,
@@ -59,21 +70,27 @@ import { sanitizeCommunityUrl } from '../lib/publicStats';
 import {
   AdaptationSettings,
   CommerceSettings,
+  CoverLetterLayout,
   CvData,
   CvFontFamily,
   CvTemplate,
   InterviewSettings,
   JobAdaptationProposal,
+  OfferItem,
   PrivateLinkDoc,
+  PromoQuoteResult,
   UnlockedFileDoc,
 } from '../types/cv';
+import { COVER_LETTER_TEMPLATES, CoverLetterRenderer } from './CoverLetterRenderer';
 import { CvRenderer } from './CvRenderer';
 import { JobAdaptationPanel } from './JobAdaptationPanel';
 import { PhotoCropModal, getTemplatePhotoShape } from './PhotoCropModal';
+import { getOrCreateGuestKey, PromoCodeInput } from './PromoCodeInput';
 
 interface PrivateLinkViewProps {
   token: string;
   templates: CvTemplate[];
+  offers?: OfferItem[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
   interviewSettings?: InterviewSettings;
@@ -81,6 +98,9 @@ interface PrivateLinkViewProps {
   user: User | null;
   authRedirectError?: string;
   initialTab?: UnlockedPanelTab;
+  activePromoCode?: string;
+  promoQuote?: PromoQuoteResult | null;
+  onPromoChange?: (code: string, quote: PromoQuoteResult | null) => void;
   onOpenAccount: (initialMode?: 'login' | 'register') => void;
   onOpenClientSpace?: () => void;
   onReturnHome?: () => void;
@@ -105,6 +125,7 @@ const FONT_OPTIONS: { id: CvFontFamily; label: string; hint: string }[] = [
 export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   token,
   templates,
+  offers = [],
   commerce,
   adaptationSettings,
   interviewSettings,
@@ -112,6 +133,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   user,
   authRedirectError = '',
   initialTab = 'edit',
+  activePromoCode = '',
+  promoQuote = null,
+  onPromoChange,
   onOpenAccount,
   onOpenClientSpace,
   onReturnHome,
@@ -153,7 +177,23 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   const [lockedNotice, setLockedNotice] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
 
+  // Promo & checkout state
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [createdOrderLink, setCreatedOrderLink] = useState<{
+    orderId: string;
+    whatsappUrl: string;
+    appliedPriceText: string;
+  } | null>(null);
+
+  // Cover letter state (when pack / cover letter present)
+  const [letterLayout, setLetterLayout] = useState<CoverLetterLayout>('classic');
+  const [letterGenerating, setLetterGenerating] = useState(false);
+  const [letterExporting, setLetterExporting] = useState<'pdf' | 'word' | null>(null);
+  const [letterError, setLetterError] = useState('');
+
   const cvRef = useRef<HTMLDivElement | null>(null);
+  const letterRef = useRef<HTMLDivElement | null>(null);
   const paymentBoxRef = useRef<HTMLDivElement | null>(null);
   const initializedFromDocRef = useRef(false);
   const hasUnsavedEditsRef = useRef(false);
@@ -199,6 +239,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
               setDraftTemplateId(data.templateId || templates[0]?.id || 'tpl-01');
               setDraftAccentColor(data.accentColor || '#1D4ED8');
               setDraftCoverLetter(data.coverLetter || '');
+              setLetterLayout(data.coverLetterLayout || 'classic');
               setLanguageRows(buildLanguageRowsFromCv(data.cvData?.languages || []));
             }
           }
@@ -528,6 +569,198 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     }
   };
 
+  const matchedOffer =
+    offers.find(
+      (o) =>
+        o.title.trim().toLowerCase() === (linkDoc.offerLabel || '').trim().toLowerCase()
+    ) ||
+    ((linkDoc.offerLabel || '').toLowerCase().includes('pack')
+      ? offers.find((o) => resolveOfferKind(o) === 'pack')
+      : offers.find((o) => resolveOfferKind(o) === 'cv')) ||
+    offers[0];
+
+  const activeOfferQuote =
+    promoQuote?.valid && matchedOffer && promoQuote.offerPrices?.[matchedOffer.id]?.applicable
+      ? promoQuote.offerPrices[matchedOffer.id]
+      : null;
+  const hasPromoDiscount = Boolean(
+    activeOfferQuote && activeOfferQuote.appliedPriceAmount < activeOfferQuote.normalPriceAmount
+  );
+  const effectivePriceLabel = activeOfferQuote
+    ? formatCurrencyAmount(activeOfferQuote.appliedPriceAmount, commerce.primaryCurrency)
+    : linkDoc.priceLabel ||
+      (matchedOffer
+        ? formatCurrencyAmount(matchedOffer.priceAmount, commerce.primaryCurrency)
+        : '');
+
+  const handleCheckoutPrivateLink = async () => {
+    if (!matchedOffer) return;
+    setCheckoutError('');
+    setCheckoutBusy(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (user) {
+        headers.Authorization = `Bearer ${await user.getIdToken()}`;
+      }
+      const guestKey = getOrCreateGuestKey();
+      const resp = await fetch('/api/orders/checkout', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          targetType: 'privateLink',
+          targetId: normalizedToken,
+          offerId: matchedOffer.id,
+          promoCode: promoQuote?.valid ? promoQuote.code : undefined,
+          guestKey,
+          clientName: linkDoc.clientName || 'Client Elite CV',
+          clientContact: linkDoc.cvData?.phone || linkDoc.cvData?.email || '',
+          userEmail: user?.email || linkDoc.cvData?.email || '',
+          method: 'WhatsApp / Mobile Money',
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        order?: {
+          id: string;
+          appliedPriceAmount?: number;
+          promoCode?: string;
+        };
+        error?: string;
+      };
+      const createdOrder = data.order;
+      if (!resp.ok || !createdOrder?.id) {
+        setCheckoutError(data.error || 'Impossible de valider la commande.');
+        return;
+      }
+      const appliedText = formatCurrencyAmount(
+        typeof createdOrder.appliedPriceAmount === 'number'
+          ? createdOrder.appliedPriceAmount
+          : activeOfferQuote?.appliedPriceAmount ?? matchedOffer.priceAmount,
+        commerce.primaryCurrency
+      );
+      const promoLine = createdOrder.promoCode ? `\nCode promo : ${createdOrder.promoCode}` : '';
+      const msg = `Bonjour Elite CV, je suis ${linkDoc.clientName}. Voici la preuve de paiement pour débloquer mon CV « ${linkDoc.title} ».\nMontant à régler : ${appliedText}${promoLine}\nCommande : ${createdOrder.id}`;
+      const waUrl = buildWhatsAppUrl(commerce.whatsappNumber, msg);
+      setCreatedOrderLink({
+        orderId: createdOrder.id,
+        whatsappUrl: waUrl,
+        appliedPriceText: appliedText,
+      });
+      const a = document.createElement('a');
+      a.href = waUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    } catch {
+      setCheckoutError('Connexion au serveur impossible. Réessayez dans un instant.');
+    } finally {
+      setCheckoutBusy(false);
+    }
+  };
+
+  const letterFormData = {
+    ...buildEmptyCoverLetterForm(),
+    ...parsePlainCoverLetterText(draftCoverLetter || '', {
+      fullName: displayedCv.fullName || linkDoc.clientName,
+      email: displayedCv.email,
+      phone: displayedCv.phone,
+      location: displayedCv.location,
+      targetJobTitle: displayedCv.headline || '',
+    }),
+  };
+
+  const handleGeneratePrivateLinkLetter = async () => {
+    setLetterError('');
+    setLetterGenerating(true);
+    try {
+      const resp = await fetch('/api/ai/cover-letter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: displayedCv.fullName || linkDoc.clientName,
+          email: displayedCv.email,
+          phone: displayedCv.phone,
+          location: displayedCv.location,
+          targetJobTitle: displayedCv.headline || 'Poste ciblé',
+          companyName: '',
+          recipientName: '',
+          jobOfferText: '',
+          clientBackground: [
+            displayedCv.summary,
+            displayedCv.experiences
+              .map((e) => `${e.role} chez ${e.company}: ${(e.highlights || []).join(' · ')}`)
+              .join('\n'),
+            displayedCv.skills.join(', '),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+          cvData: displayedCv,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        subjectLine?: string;
+        salutation?: string;
+        bodyParagraphs?: string[];
+        closingFormula?: string;
+        error?: string;
+      };
+      if (!resp.ok || !Array.isArray(json.bodyParagraphs)) {
+        throw new Error(json.error || 'Génération impossible pour le moment.');
+      }
+      const nextText = stringifyCoverLetterFormData({
+        ...letterFormData,
+        subjectLine: json.subjectLine || letterFormData.subjectLine,
+        salutation: json.salutation || letterFormData.salutation,
+        bodyParagraphs: json.bodyParagraphs,
+        closingFormula: json.closingFormula || letterFormData.closingFormula,
+      });
+      setDraftCoverLetter(nextText);
+      await persistUnlockedChanges(
+        draftCv,
+        draftTitle,
+        draftTemplateId,
+        draftAccentColor,
+        nextText
+      );
+    } catch (err) {
+      setLetterError(err instanceof Error ? err.message : 'Erreur lors de la génération.');
+    } finally {
+      setLetterGenerating(false);
+    }
+  };
+
+  const handleDownloadLetterPdf = async () => {
+    if (!isUnlocked || !letterRef.current) return;
+    setLetterExporting('pdf');
+    try {
+      const slug = `${draftTitle || linkDoc.clientName || 'lettre'}-lettre.pdf`;
+      await downloadCoverLetterAsPdf(letterRef.current, slug);
+    } finally {
+      setLetterExporting(null);
+    }
+  };
+
+  const handleDownloadLetterWord = async () => {
+    if (!isUnlocked) return;
+    setLetterExporting('word');
+    try {
+      const slug = `${draftTitle || linkDoc.clientName || 'lettre'}-lettre.docx`;
+      await downloadCoverLetterAsWord({
+        formData: letterFormData,
+        layout: letterLayout,
+        accentColor: displayedAccentColor,
+        fontFamily: displayedCv.fontFamily || 'sans',
+        fileName: slug,
+      });
+    } finally {
+      setLetterExporting(null);
+    }
+  };
+
+  const hasPackOrCoverLetter = Boolean(
+    draftCoverLetter.trim() || (linkDoc.offerLabel || '').toLowerCase().includes('pack')
+  );
+
   const quotaView = {
     adaptationsRemaining:
       typeof linkDoc.adaptationsRemaining === 'number'
@@ -758,12 +991,21 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   )}
                 </div>
 
-                {linkDoc.offerLabel && (
+                {(linkDoc.offerLabel || effectivePriceLabel) && (
                   <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#64748B]">{linkDoc.offerLabel}</span>
-                    <span className="font-bold text-[#0F172A] font-mono-tabular">
-                      {linkDoc.priceLabel}
+                    <span className="font-medium text-[#64748B]">
+                      {linkDoc.offerLabel || matchedOffer?.title || 'Offre convenue'}
                     </span>
+                    <div className="text-right font-mono-tabular">
+                      {hasPromoDiscount && linkDoc.priceLabel && (
+                        <span className="line-through text-[#64748B] mr-2">
+                          {linkDoc.priceLabel}
+                        </span>
+                      )}
+                      <span className="font-bold text-[#0F172A]">
+                        {effectivePriceLabel || 'Offre convenue'}
+                      </span>
+                    </div>
                   </div>
                 )}
 
@@ -772,6 +1014,19 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   className="rounded-xl border border-[#C9A24D]/55 bg-[#C9A24D]/8 p-3.5 space-y-2.5"
                 >
                   <p className="text-xs font-bold text-[#0F172A]">Comment payer</p>
+                  {matchedOffer && (
+                    <PromoCodeInput
+                      offer={matchedOffer}
+                      commerce={commerce}
+                      activePromoCode={activePromoCode}
+                      promoQuote={promoQuote}
+                      onQuoteChange={(c, q) => {
+                        setCreatedOrderLink(null);
+                        onPromoChange?.(c, q);
+                      }}
+                      user={user}
+                    />
+                  )}
                   <div className="rounded-xl bg-white border border-slate-200 p-2.5 text-xs text-[#0F172A] whitespace-pre-line leading-relaxed">
                     {commerce.paymentMethodsText}
                   </div>
@@ -780,18 +1035,41 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       {commerce.paymentNote}
                     </p>
                   )}
-                  <a
-                    href={buildWhatsAppUrl(
-                      commerce.whatsappNumber,
-                      `Bonjour Elite CV, je suis ${linkDoc.clientName}. Voici la preuve de paiement pour débloquer mon CV « ${linkDoc.title} » (${linkDoc.priceLabel || 'offre convenue'}).`
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
+                  {checkoutError && (
+                    <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2">
+                      {checkoutError}
+                    </p>
+                  )}
+                  {createdOrderLink && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900 space-y-1">
+                      <p className="font-semibold">
+                        Commande {createdOrderLink.orderId} enregistrée ({createdOrderLink.appliedPriceText}).
+                      </p>
+                      <a
+                        href={createdOrderLink.whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-bold text-emerald-800 underline"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Ouvrir WhatsApp avec ma preuve de paiement
+                      </a>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckoutPrivateLink()}
+                    disabled={checkoutBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-2.5 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px] disabled:opacity-60"
                   >
-                    <MessageCircle className="w-4 h-4" />
+                    {checkoutBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <MessageCircle className="w-4 h-4" />
+                    )}
                     Envoyer la preuve sur WhatsApp
-                  </a>
+                    {effectivePriceLabel ? ` (${effectivePriceLabel})` : ''}
+                  </button>
                 </div>
               </>
             ) : (
@@ -841,6 +1119,83 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     Télécharger en Word
                   </button>
                 </div>
+
+                {hasPackOrCoverLetter && (
+                  <div className="rounded-xl border border-[#C9A24D]/45 bg-[#FFFDF7] p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold text-[#0F172A]">
+                          Lettre de motivation (Pack)
+                        </p>
+                        <p className="text-[11px] text-[#64748B]">
+                          Modifiez librement et téléchargez en PDF ou Word.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleGeneratePrivateLinkLetter()}
+                        disabled={letterGenerating}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#0F172A] px-2.5 py-1.5 text-[11px] font-semibold text-[#C9A24D]"
+                      >
+                        {letterGenerating ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3 h-3" />
+                        )}
+                        {draftCoverLetter.trim() ? 'Régénérer' : 'Rédiger avec l’IA'}
+                      </button>
+                    </div>
+                    {letterError && <p className="text-xs text-rose-700">{letterError}</p>}
+                    <textarea
+                      rows={5}
+                      value={draftCoverLetter}
+                      onChange={(e) => {
+                        setDraftCoverLetter(e.target.value);
+                        setHasUnsavedEdits(true);
+                      }}
+                      placeholder="Saisissez ou générez votre lettre de motivation..."
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-[#0F172A]"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {COVER_LETTER_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => setLetterLayout(tpl.id)}
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-semibold ${
+                              letterLayout === tpl.id
+                                ? 'border-[#C9A24D] bg-[#C9A24D]/15 text-[#0F172A]'
+                                : 'border-slate-200 text-[#64748B]'
+                            }`}
+                          >
+                            {tpl.name}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadLetterPdf()}
+                          disabled={letterExporting !== null}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-1.5 text-xs font-bold text-[#0F172A]"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Lettre PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadLetterWord()}
+                          disabled={letterExporting !== null}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          Lettre Word
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Community Invitation on Unlocked CV Page */}
                 <div className="rounded-xl border border-[#C9A24D]/45 bg-[#0F172A] text-white p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1713,6 +2068,27 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
             cvRef={cvRef}
           />
         </div>
+      </div>
+
+      {/* Offscreen Pack Cover Letter Renderer for PDF export */}
+      <div
+        ref={letterRef}
+        style={{
+          position: 'fixed',
+          left: '-12000px',
+          top: '0',
+          width: '794px',
+          pointerEvents: 'none',
+          zIndex: -1,
+        }}
+      >
+        <CoverLetterRenderer
+          formData={letterFormData}
+          layout={letterLayout}
+          accentColor={displayedAccentColor}
+          fontFamily={displayedCv.fontFamily || 'sans'}
+          showWatermark={!isUnlocked}
+        />
       </div>
 
       {/* Photo Cropper Modal */}

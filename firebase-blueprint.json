@@ -44,6 +44,7 @@
         "active": { "type": "boolean" },
         "includeWord": { "type": "boolean" },
         "includeCoverLetter": { "type": "boolean" },
+        "offerKind": { "type": "string", "enum": ["cv", "cover_letter", "pack", "other"] },
         "sortOrder": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -145,6 +146,7 @@
         "offerId": { "type": "string", "maxLength": 64 },
         "cvData": { "type": "object" },
         "coverLetter": { "type": "string", "maxLength": 15000 },
+        "coverLetterLayout": { "type": "string", "enum": ["classic", "modern-header", "sidebar-accent", "executive-framed"] },
         "atsScore": { "type": "number" },
         "adaptationsRemaining": { "type": "number" },
         "rechargesUsed": { "type": "number" },
@@ -173,6 +175,7 @@
         "priceLabel": { "type": "string", "maxLength": 40 },
         "cvData": { "type": "object" },
         "coverLetter": { "type": "string", "maxLength": 15000 },
+        "coverLetterLayout": { "type": "string", "enum": ["classic", "modern-header", "sidebar-accent", "executive-framed"] },
         "hasPdfFile": { "type": "boolean" },
         "hasWordFile": { "type": "boolean" },
         "pdfFileName": { "type": "string", "maxLength": 140 },
@@ -258,20 +261,106 @@
       },
       "required": ["fileType", "fileName", "mimeType", "updatedAt"]
     },
+    "CoverLetter": {
+      "title": "CoverLetter",
+      "description": "Lettre de motivation autonome créée par un client (connecté ou invité).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "isGuest": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 140 },
+        "layout": { "type": "string", "enum": ["classic", "modern-header", "sidebar-accent", "executive-framed"] },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "fontFamily": { "type": "string", "enum": ["sans", "serif", "display"] },
+        "status": { "type": "string", "enum": ["locked", "unlocked"] },
+        "offerId": { "type": "string", "maxLength": 64 },
+        "formData": { "type": "object" },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "layout", "accentColor", "fontFamily", "status", "formData", "createdAt", "updatedAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Configuration complète des codes promo gérée exclusivement par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40 },
+        "hmacHex": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "pricingMode": { "type": "string", "enum": ["fixed_prices", "percent_discount", "fixed_discount"] },
+        "fixedOfferPrices": { "type": "object" },
+        "applicableOfferIds": { "type": "array" },
+        "discountValue": { "type": "number" },
+        "startAt": { "type": "string" },
+        "endAt": { "type": "string" },
+        "maxTotalUses": { "type": "number" },
+        "maxUsesPerClient": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "hmacHex", "active", "pricingMode", "createdAt", "updatedAt"]
+    },
+    "PromoLookup": {
+      "title": "PromoLookup",
+      "description": "Index non listable indexé par HMAC serveur pour vérification côté serveur sans exposer les codes promo.",
+      "type": "object",
+      "properties": {
+        "hmacHex": { "type": "string", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "pricingMode": { "type": "string", "enum": ["fixed_prices", "percent_discount", "fixed_discount"] },
+        "fixedOfferPrices": { "type": "object" },
+        "applicableOfferIds": { "type": "array" },
+        "discountValue": { "type": "number" },
+        "startAt": { "type": "string" },
+        "endAt": { "type": "string" },
+        "maxTotalUses": { "type": "number" },
+        "maxUsesPerClient": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hmacHex", "code", "active", "pricingMode", "updatedAt"]
+    },
+    "PromoStat": {
+      "title": "PromoStat",
+      "description": "Compteur d'utilisation d'un code promo indexé par HMAC serveur.",
+      "type": "object",
+      "properties": {
+        "usedCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usedCount", "updatedAt"]
+    },
     "PaymentOrder": {
       "title": "PaymentOrder",
-      "description": "Commande enregistrée lors du déblocage d'un CV client.",
+      "description": "Commande enregistrée avec calcul tarifaire et code promo côté serveur.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "cvId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "maxLength": 140 },
+        "clientContact": { "type": "string", "maxLength": 140 },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "targetType": { "type": "string", "enum": ["userCv", "coverLetter", "privateLink", "other"] },
+        "cvId": { "type": "string", "maxLength": 128 },
+        "coverLetterId": { "type": "string", "maxLength": 128 },
         "offerId": { "type": "string", "maxLength": 64 },
         "offerTitle": { "type": "string", "maxLength": 100 },
+        "normalPriceAmount": { "type": "number" },
+        "appliedPriceAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 40 },
         "priceLabel": { "type": "string", "maxLength": 40 },
         "method": { "type": "string", "maxLength": 40 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "status": { "type": "string", "enum": ["pending", "unlocked", "cancelled"] },
+        "serverSeal": { "type": "string", "maxLength": 64 },
+        "unlockedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "cvId", "offerId", "offerTitle", "priceLabel", "method", "createdAt"]
+      "required": ["userId", "cvId", "offerId", "offerTitle", "normalPriceAmount", "appliedPriceAmount", "discountAmount", "priceLabel", "method", "status", "serverSeal", "createdAt", "updatedAt"]
     },
     "PublicStats": {
       "title": "PublicStats",
@@ -355,6 +444,22 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PaymentOrder" },
       "description": "Commandes de déblocage client."
+    },
+    "/coverLetters/{letterId}": {
+      "schema": { "$ref": "#/entities/CoverLetter" },
+      "description": "Lettres de motivation autonomes créées par les clients."
+    },
+    "/promoCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "Codes promo gérés exclusivement par l'administrateur (aucun accès client)."
+    },
+    "/promoLookups/{hmacHex}": {
+      "schema": { "$ref": "#/entities/PromoLookup" },
+      "description": "Index HMAC non listable utilisé uniquement côté serveur pour vérifier un code promo."
+    },
+    "/promoStats/{hmacHex}": {
+      "schema": { "$ref": "#/entities/PromoStat" },
+      "description": "Compteurs d'utilisation globaux et par client pour chaque code promo."
     },
     "/stats/{statId}": {
       "schema": { "$ref": "#/entities/PublicStats" },

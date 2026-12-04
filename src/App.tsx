@@ -6,6 +6,7 @@ import {
   Search,
   Shield,
   Sparkles,
+  Tag,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import { AdminDashboard } from './components/AdminDashboard';
 import { ClientSpaceView } from './components/ClientSpaceView';
+import { CoverLetterWorkspace } from './components/CoverLetterWorkspace';
 import { CvWorkspace, DRAFT_STORAGE_KEY } from './components/CvWorkspace';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeView } from './components/HomeView';
@@ -37,6 +39,7 @@ import {
   ShareAppModal,
 } from './components/Modals';
 import { PrivateLinkView } from './components/PrivateLinkView';
+import { getOrCreateGuestKey } from './components/PromoCodeInput';
 import { PwaUpdateBanner } from './components/PwaUpdateBanner';
 import {
   BUILTIN_TEMPLATES,
@@ -50,6 +53,7 @@ import {
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
+import { normalizePromoCode, resolveOfferKind } from './lib/pricing';
 import { sanitizePrivateToken } from './lib/privateLinks';
 import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
 import {
@@ -64,6 +68,7 @@ import {
   AdaptationSettings,
   AdaptedOfferDoc,
   CommerceSettings,
+  CoverLetterDoc,
   CvData,
   CvTemplate,
   HomeSettings,
@@ -73,6 +78,7 @@ import {
   OfferItem,
   PaymentOrderDoc,
   PrivateLinkDoc,
+  PromoQuoteResult,
   PublicStatsDoc,
   UserCvDoc,
 } from './types/cv';
@@ -81,25 +87,43 @@ function getInitialRoute(): {
   privateToken: string | null;
   isAdminRoute: boolean;
   isClientSpaceRoute: boolean;
+  isCoverLetterRoute: boolean;
+  letterId: string | null;
+  promoCode: string;
 } {
   const params = new URLSearchParams(window.location.search);
-  let rawCv = params.get('cv') || '';
-  if (!rawCv && window.location.hash.includes('?')) {
-    const hashQuery = window.location.hash.slice(window.location.hash.indexOf('?') + 1);
-    rawCv = new URLSearchParams(hashQuery).get('cv') || '';
-  }
+  const hashQuery = window.location.hash.includes('?')
+    ? window.location.hash.slice(window.location.hash.indexOf('?') + 1)
+    : '';
+  const hashParams = new URLSearchParams(hashQuery);
+
+  const rawCv = params.get('cv') || hashParams.get('cv') || '';
   const cv = sanitizePrivateToken(rawCv);
+  const rawPromo = params.get('promo') || hashParams.get('promo') || '';
+  const promoCode = normalizePromoCode(rawPromo);
+
   const adminParam = params.get('admin');
   const hashAdmin = window.location.hash === '#/admin';
   const espaceParam = params.get('espace');
   const hashEspace = window.location.hash === '#/espace';
+  const rawLettre = params.get('lettre') || hashParams.get('lettre') || '';
+  const hashLettre =
+    window.location.hash === '#/lettre' || window.location.hash.startsWith('#/lettre?');
+  const isCoverLetterRoute = Boolean(rawLettre) || hashLettre;
+  const letterId =
+    rawLettre && rawLettre !== '1' && rawLettre !== 'nouvelle' ? rawLettre : null;
+
   return {
     privateToken: cv.length > 0 ? cv : null,
     isAdminRoute: adminParam === '1' || hashAdmin,
     isClientSpaceRoute: espaceParam === '1' || hashEspace,
+    isCoverLetterRoute,
+    letterId,
+    promoCode,
   };
 }
 
+const PROMO_STORAGE_KEY = 'elite_cv_promo_code';
 const RESUME_AFTER_UPDATE_KEY = 'elite_cv_resume_after_update_v1';
 
 interface RestoredWorkspaceDraft {
@@ -158,6 +182,31 @@ export default function App() {
   const [clientSpaceOpen, setClientSpaceOpen] = useState<boolean>(
     initialRoute.isClientSpaceRoute
   );
+  const [coverLetterOpen, setCoverLetterOpen] = useState<boolean>(
+    initialRoute.isCoverLetterRoute
+  );
+  const [activeCoverLetterId, setActiveCoverLetterId] = useState<string | null>(
+    initialRoute.letterId
+  );
+
+  // Promo code state (from ?promo=CODE, sessionStorage, or manual input)
+  const [activePromoCode, setActivePromoCode] = useState<string>(() => {
+    if (initialRoute.promoCode) {
+      try {
+        sessionStorage.setItem(PROMO_STORAGE_KEY, initialRoute.promoCode);
+      } catch {
+        // ignore
+      }
+      return initialRoute.promoCode;
+    }
+    try {
+      return normalizePromoCode(sessionStorage.getItem(PROMO_STORAGE_KEY) || '');
+    } catch {
+      return '';
+    }
+  });
+  const [promoQuote, setPromoQuote] = useState<PromoQuoteResult | null>(null);
+  const [promoBannerDismissed, setPromoBannerDismissed] = useState<boolean>(false);
 
   const [user, setUser] = useState<User | null>(null);
   const [authRedirectError, setAuthRedirectError] = useState<string>('');
@@ -185,6 +234,7 @@ export default function App() {
   const [offers, setOffers] = useState<OfferItem[]>(DEFAULT_OFFERS);
   const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
+  const [coverLetters, setCoverLetters] = useState<CoverLetterDoc[]>([]);
   const [ownedPrivateLinks, setOwnedPrivateLinks] = useState<PrivateLinkDoc[]>([]);
   const [adaptedOffers, setAdaptedOffers] = useState<AdaptedOfferDoc[]>([]);
   const [interviewSessions, setInterviewSessions] = useState<InterviewSessionDoc[]>([]);
@@ -216,6 +266,9 @@ export default function App() {
     restoredSession?.stepIndex || 0
   );
   const [workspaceOpenAdapt, setWorkspaceOpenAdapt] = useState<boolean>(false);
+  const [workspaceInitialOfferId, setWorkspaceInitialOfferId] = useState<string | undefined>(
+    undefined
+  );
   const [workspaceSessionKey, setWorkspaceSessionKey] = useState<number>(0);
 
   // Modals & Menu
@@ -242,13 +295,26 @@ export default function App() {
     return [...extras, ...mergedBuiltins];
   }, [customTemplatesMap]);
 
-  // Listen to URL hash & history changes (#/admin, #/espace, ?cv=, ?espace=1)
+  // Listen to URL hash & history changes (#/admin, #/espace, #/lettre, ?cv=, ?espace=1, ?promo=)
   useEffect(() => {
     const syncRoute = () => {
       const route = getInitialRoute();
       setIsAdminRoute(route.isAdminRoute);
       setClientSpaceOpen(route.isClientSpaceRoute);
       setActivePrivateToken(route.privateToken);
+      if (route.isCoverLetterRoute) {
+        setCoverLetterOpen(true);
+        setActiveCoverLetterId(route.letterId);
+      }
+      if (route.promoCode) {
+        setActivePromoCode(route.promoCode);
+        setPromoBannerDismissed(false);
+        try {
+          sessionStorage.setItem(PROMO_STORAGE_KEY, route.promoCode);
+        } catch {
+          // ignore
+        }
+      }
     };
     window.addEventListener('hashchange', syncRoute);
     window.addEventListener('popstate', syncRoute);
@@ -281,6 +347,65 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  const handlePromoChange = (code: string, quote: PromoQuoteResult | null) => {
+    const cleaned = normalizePromoCode(code);
+    setActivePromoCode(cleaned);
+    setPromoQuote(quote);
+    if (cleaned) {
+      setPromoBannerDismissed(false);
+      try {
+        sessionStorage.setItem(PROMO_STORAGE_KEY, cleaned);
+      } catch {
+        // ignore
+      }
+    } else {
+      try {
+        sessionStorage.removeItem(PROMO_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Validate active promo code against server pricing engine
+  useEffect(() => {
+    if (!activePromoCode) {
+      setPromoQuote(null);
+      return;
+    }
+    let cancelled = false;
+    const validate = async () => {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (user) {
+          headers.Authorization = `Bearer ${await user.getIdToken()}`;
+        }
+        const resp = await fetch('/api/promo/validate', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            code: activePromoCode,
+            guestKey: getOrCreateGuestKey(),
+          }),
+        });
+        const data = (await resp.json()) as PromoQuoteResult;
+        if (!cancelled) {
+          if (resp.ok && data.valid) {
+            setPromoQuote(data);
+          } else {
+            setPromoQuote(null);
+          }
+        }
+      } catch {
+        if (!cancelled) setPromoQuote(null);
+      }
+    };
+    void validate();
+    return () => {
+      cancelled = true;
+    };
+  }, [activePromoCode, user, offers]);
 
   // Public Firestore listeners: homeSettings, offers, templates
   useEffect(() => {
@@ -426,6 +551,7 @@ export default function App() {
   useEffect(() => {
     if (!user) {
       setSavedCvs([]);
+      setCoverLetters([]);
       setOwnedPrivateLinks([]);
       setAdaptedOffers([]);
       setInterviewSessions([]);
@@ -447,6 +573,19 @@ export default function App() {
             setWorkspaceUnlocked(activeDoc.status === 'unlocked');
           }
         }
+      },
+      () => {}
+    );
+
+    const unsubCoverLetters = onSnapshot(
+      query(collection(db, 'coverLetters'), where('userId', '==', user.uid)),
+      (snap) => {
+        setCoverLetters(
+          snap.docs.map((d) => ({
+            ...(d.data() as Omit<CoverLetterDoc, 'id'>),
+            id: d.id,
+          }))
+        );
       },
       () => {}
     );
@@ -506,6 +645,7 @@ export default function App() {
 
     return () => {
       unsubUserCvs();
+      unsubCoverLetters();
       unsubOwnedLinks();
       unsubAdaptedOffers();
       unsubInterviewSessions();
@@ -611,7 +751,15 @@ export default function App() {
     }
   };
 
-  const handleOpenTemplate = (tpl: CvTemplate) => {
+  const handleDeleteCoverLetter = async (letterId: string) => {
+    try {
+      await deleteDoc(doc(db, 'coverLetters', letterId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `coverLetters/${letterId}`);
+    }
+  };
+
+  const handleOpenTemplate = (tpl: CvTemplate, offerId?: string) => {
     setSelectedTemplateId(tpl.id);
     try {
       localStorage.removeItem(DRAFT_STORAGE_KEY);
@@ -625,7 +773,9 @@ export default function App() {
     setWorkspaceAccentColor(undefined);
     setWorkspaceStepIndex(0);
     setWorkspaceOpenAdapt(false);
+    setWorkspaceInitialOfferId(offerId);
     setWorkspaceSessionKey((k) => k + 1);
+    setCoverLetterOpen(false);
     setWorkspaceOpen(true);
   };
 
@@ -716,13 +866,27 @@ export default function App() {
   const openClientSpaceRoute = () => {
     window.history.replaceState({}, '', `${window.location.pathname}?espace=1`);
     setActivePrivateToken(null);
+    setCoverLetterOpen(false);
     setClientSpaceOpen(true);
+  };
+
+  const openCoverLetterRoute = (letterId?: string) => {
+    const querySuffix = letterId
+      ? `?lettre=${encodeURIComponent(letterId)}`
+      : '?lettre=nouvelle';
+    window.history.replaceState({}, '', `${window.location.pathname}${querySuffix}`);
+    setActivePrivateToken(null);
+    setClientSpaceOpen(false);
+    setWorkspaceOpen(false);
+    setActiveCoverLetterId(letterId || null);
+    setCoverLetterOpen(true);
   };
 
   const openHomeRoute = () => {
     window.history.replaceState({}, '', window.location.pathname);
     setActivePrivateToken(null);
     setClientSpaceOpen(false);
+    setCoverLetterOpen(false);
   };
 
   const openPrivateLinkRoute = (token: string, openAdapt = false) => {
@@ -733,6 +897,7 @@ export default function App() {
       `${window.location.pathname}?cv=${encodeURIComponent(cleanToken)}`
     );
     setClientSpaceOpen(false);
+    setCoverLetterOpen(false);
     setPrivateLinkInitialTab(openAdapt ? 'adapt' : 'edit');
     setActivePrivateToken(cleanToken);
   };
@@ -741,9 +906,26 @@ export default function App() {
   if (activePrivateToken) {
     return (
       <ErrorBoundary>
+        {promoQuote?.valid && !promoBannerDismissed && (
+          <div className="bg-[#065F46] text-white px-4 py-2 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tag className="w-3.5 h-3.5 text-[#A7F3D0] shrink-0" />
+              <span className="font-semibold">Code {promoQuote.code} appliqué</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPromoBannerDismissed(true)}
+              aria-label="Fermer le bandeau promo"
+              className="p-1 rounded hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <PrivateLinkView
           token={activePrivateToken}
           templates={allTemplates}
+          offers={offers}
           commerce={commerceSettings}
           adaptationSettings={adaptationSettings}
           interviewSettings={interviewSettings}
@@ -751,6 +933,9 @@ export default function App() {
           user={user}
           authRedirectError={authRedirectError}
           initialTab={privateLinkInitialTab}
+          activePromoCode={activePromoCode}
+          promoQuote={promoQuote}
+          onPromoChange={handlePromoChange}
           onOpenAccount={(mode = 'login') => {
             setAccountModalMode(mode);
             setAccountOpen(true);
@@ -821,6 +1006,7 @@ export default function App() {
           adaptationSettings={adaptationSettings}
           interviewSettings={interviewSettings}
           savedCvs={savedCvs}
+          coverLetters={coverLetters}
           ownedPrivateLinks={ownedPrivateLinks}
           adaptedOffers={adaptedOffers}
           interviewSessions={interviewSessions}
@@ -833,11 +1019,71 @@ export default function App() {
           onOpenPrivateLink={(token, openAdapt) => {
             openPrivateLinkRoute(token, openAdapt);
           }}
+          onOpenCoverLetter={(letterId) => openCoverLetterRoute(letterId)}
           onDeleteSavedCv={handleDeleteSavedCv}
+          onDeleteCoverLetter={handleDeleteCoverLetter}
           onAccountDeleted={() => {
             openHomeRoute();
             setWorkspaceOpen(false);
           }}
+        />
+        <PwaUpdateBanner
+          visible={updateAvailable}
+          isUpdating={isUpdating}
+          onUpdate={handleApplyPwaUpdate}
+        />
+      </ErrorBoundary>
+    );
+  }
+
+  // 4. STANDALONE COVER LETTER STUDIO ROUTE (?lettre=nouvelle / #/lettre)
+  if (coverLetterOpen) {
+    return (
+      <ErrorBoundary>
+        {promoQuote?.valid && !promoBannerDismissed && (
+          <div className="bg-[#065F46] text-white px-4 py-2 text-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Tag className="w-3.5 h-3.5 text-[#A7F3D0] shrink-0" />
+              <span className="font-semibold">Code {promoQuote.code} appliqué</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPromoBannerDismissed(true)}
+              aria-label="Fermer le bandeau promo"
+              className="p-1 rounded hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <CoverLetterWorkspace
+          user={user}
+          offers={offers}
+          commerce={commerceSettings}
+          savedCvs={savedCvs}
+          initialLetterId={activeCoverLetterId}
+          activePromoCode={activePromoCode}
+          promoQuote={promoQuote}
+          onPromoChange={handlePromoChange}
+          onBackHome={openHomeRoute}
+          onOpenAuth={() => {
+            setAccountModalMode('login');
+            setAccountOpen(true);
+          }}
+        />
+        <AccountModal
+          open={accountOpen}
+          user={user}
+          savedCvs={savedCvs}
+          ownedPrivateLinks={ownedPrivateLinks}
+          initialMode={accountModalMode}
+          initialAuthError={authRedirectError}
+          autoCloseOnAuth={true}
+          onClose={() => setAccountOpen(false)}
+          onOpenClientSpace={openClientSpaceRoute}
+          onOpenSavedCv={(cvDoc) => handleOpenSavedCv(cvDoc)}
+          onOpenPrivateLink={(tok) => openPrivateLinkRoute(tok, false)}
+          onDeleteSavedCv={handleDeleteSavedCv}
         />
         <PwaUpdateBanner
           visible={updateAvailable}
@@ -919,7 +1165,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Always-visible links bar: Modèles, Tarifs, Importer mon CV, Mon espace, Aide */}
+          {/* Always-visible links bar: Modèles, Lettre de motivation, Tarifs, Importer mon CV, Mon espace, Aide */}
           <nav className="max-w-[1200px] mx-auto px-4 pb-2 flex items-center gap-5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-1.5 text-xs font-semibold text-[#64748B]">
             <button
               type="button"
@@ -931,6 +1177,13 @@ export default function App() {
               }`}
             >
               Modèles
+            </button>
+            <button
+              type="button"
+              onClick={() => openCoverLetterRoute()}
+              className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent text-[#0F172A] hover:border-[#C9A24D] transition-all duration-200"
+            >
+              Lettre de motivation
             </button>
             <button
               type="button"
@@ -962,6 +1215,37 @@ export default function App() {
             </button>
           </nav>
         </header>
+
+        {/* ACTIVE PROMO CODE BANNER */}
+        {promoQuote?.valid && !promoBannerDismissed && (
+          <div className="bg-[#065F46] text-white border-b border-emerald-700">
+            <div className="max-w-[1200px] mx-auto px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Tag className="w-3.5 h-3.5 text-[#A7F3D0] shrink-0" />
+                <span className="font-semibold truncate">
+                  Code {promoQuote.code} appliqué — tarif promo actif sur les offres éligibles
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPricingOpen(true)}
+                  className="rounded-lg bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11px] font-semibold text-white"
+                >
+                  Voir les tarifs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPromoBannerDismissed(true)}
+                  aria-label="Fermer le bandeau promo"
+                  className="p-1 rounded-lg hover:bg-white/10"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* THIN DISMISSIBLE SOCIAL PROOF BANNER (below home menu only) */}
         {!workspaceOpen && !socialBannerDismissed && (
@@ -1025,6 +1309,10 @@ export default function App() {
             initialAccentColor={workspaceAccentColor}
             initialStepIndex={workspaceStepIndex}
             initialOpenAdapt={workspaceOpenAdapt}
+            initialOfferId={workspaceInitialOfferId}
+            activePromoCode={activePromoCode}
+            promoQuote={promoQuote}
+            onPromoChange={handlePromoChange}
             onBackHome={() => setWorkspaceOpen(false)}
             onOpenImport={() => setImportOpen(true)}
             onOpenAccount={() => {
@@ -1046,6 +1334,7 @@ export default function App() {
             communityUrl={safeCommunityUrl}
             onSelectTemplate={(id) => setSelectedTemplateId(id)}
             onStartWithTemplate={handleOpenTemplate}
+            onOpenCoverLetter={() => openCoverLetterRoute()}
             onOpenPricing={() => setPricingOpen(true)}
             onOpenImport={() => setImportOpen(true)}
             onOpenHelp={() => setHelpOpen(true)}
@@ -1097,6 +1386,16 @@ export default function App() {
                     className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] active:scale-[0.98] transition-all duration-200"
                   >
                     Modèles de CV ({allTemplates.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      openCoverLetterRoute();
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl hover:bg-[#F8FAFC] font-semibold text-[#0F172A] active:scale-[0.98] transition-all duration-200"
+                  >
+                    Lettre de motivation
                   </button>
                   <button
                     type="button"
@@ -1202,8 +1501,15 @@ export default function App() {
           open={pricingOpen}
           offers={offers}
           commerce={commerceSettings}
+          promoQuote={promoQuote}
           onClose={() => setPricingOpen(false)}
-          onChooseOffer={() => handleOpenTemplate(activeTemplate)}
+          onChooseOffer={(offer) => {
+            if (resolveOfferKind(offer) === 'cover_letter') {
+              openCoverLetterRoute();
+            } else {
+              handleOpenTemplate(activeTemplate, offer.id);
+            }
+          }}
         />
 
         <HelpModal
