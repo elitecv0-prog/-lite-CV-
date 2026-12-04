@@ -1,4 +1,4 @@
-import {
+import type {
   AdaptationSettings,
   CommerceSettings,
   CvData,
@@ -6,11 +6,11 @@ import {
   HomeSettings,
   InterviewSettings,
   OfferItem,
-} from '../types/cv';
-import { PROFILES_GROUP_1 } from './profilesGroup1';
-import { PROFILES_GROUP_2 } from './profilesGroup2';
-import { PROFILES_GROUP_3 } from './profilesGroup3';
-import { PROFILES_GROUP_4 } from './profilesGroup4';
+} from '../types/cv.ts';
+import { PROFILES_GROUP_1 } from './profilesGroup1.ts';
+import { PROFILES_GROUP_2 } from './profilesGroup2.ts';
+import { PROFILES_GROUP_3 } from './profilesGroup3.ts';
+import { PROFILES_GROUP_4 } from './profilesGroup4.ts';
 
 const ALL_SAMPLE_PROFILES: Record<string, CvData> = {
   ...PROFILES_GROUP_1,

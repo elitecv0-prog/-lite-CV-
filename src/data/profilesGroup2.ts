@@ -1,4 +1,4 @@
-import { CvData } from '../types/cv';
+import type { CvData } from '../types/cv.ts';
 
 export const PROFILES_GROUP_2: Record<string, CvData> = {
   'tpl-09': {
