@@ -43,12 +43,14 @@ import {
   DEFAULT_ADAPTATION_SETTINGS,
   DEFAULT_COMMERCE_SETTINGS,
   DEFAULT_HOME_SETTINGS,
+  DEFAULT_INTERVIEW_SETTINGS,
   DEFAULT_OFFERS,
   EMPTY_CV_DATA,
 } from './data/templates';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
+import { sanitizePrivateToken } from './lib/privateLinks';
 import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
 import {
   DEFAULT_PUBLIC_STATS,
@@ -66,6 +68,7 @@ import {
   CvTemplate,
   HomeSettings,
   InterviewSessionDoc,
+  InterviewSettings,
   JobAdaptationProposal,
   OfferItem,
   PaymentOrderDoc,
@@ -80,7 +83,12 @@ function getInitialRoute(): {
   isClientSpaceRoute: boolean;
 } {
   const params = new URLSearchParams(window.location.search);
-  const cv = (params.get('cv') || '').trim();
+  let rawCv = params.get('cv') || '';
+  if (!rawCv && window.location.hash.includes('?')) {
+    const hashQuery = window.location.hash.slice(window.location.hash.indexOf('?') + 1);
+    rawCv = new URLSearchParams(hashQuery).get('cv') || '';
+  }
+  const cv = sanitizePrivateToken(rawCv);
   const adminParam = params.get('admin');
   const hashAdmin = window.location.hash === '#/admin';
   const espaceParam = params.get('espace');
@@ -163,6 +171,9 @@ export default function App() {
   const [adaptationSettings, setAdaptationSettings] = useState<AdaptationSettings>(
     DEFAULT_ADAPTATION_SETTINGS
   );
+  const [interviewSettings, setInterviewSettings] = useState<InterviewSettings>(
+    DEFAULT_INTERVIEW_SETTINGS
+  );
   const [publicStats, setPublicStats] = useState<PublicStatsDoc>(DEFAULT_PUBLIC_STATS);
   const [socialBannerDismissed, setSocialBannerDismissed] = useState<boolean>(() => {
     try {
@@ -231,13 +242,20 @@ export default function App() {
     return [...extras, ...mergedBuiltins];
   }, [customTemplatesMap]);
 
-  // Listen to URL hash changes for #/admin
+  // Listen to URL hash & history changes (#/admin, #/espace, ?cv=, ?espace=1)
   useEffect(() => {
-    const onHashChange = () => {
-      setIsAdminRoute(window.location.hash === '#/admin');
+    const syncRoute = () => {
+      const route = getInitialRoute();
+      setIsAdminRoute(route.isAdminRoute);
+      setClientSpaceOpen(route.isClientSpaceRoute);
+      setActivePrivateToken(route.privateToken);
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
   }, []);
 
   // Fetch public HTTPS URL from server
@@ -369,10 +387,35 @@ export default function App() {
       () => {}
     );
 
+    const unsubInterviewSettings = onSnapshot(
+      doc(db, 'settings', 'interview'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<InterviewSettings>;
+          setInterviewSettings({
+            includedEvaluations:
+              typeof data.includedEvaluations === 'number'
+                ? data.includedEvaluations
+                : DEFAULT_INTERVIEW_SETTINGS.includedEvaluations,
+            rechargePriceAmount:
+              typeof data.rechargePriceAmount === 'number'
+                ? data.rechargePriceAmount
+                : DEFAULT_INTERVIEW_SETTINGS.rechargePriceAmount,
+            evaluationsPerRecharge:
+              typeof data.evaluationsPerRecharge === 'number'
+                ? data.evaluationsPerRecharge
+                : DEFAULT_INTERVIEW_SETTINGS.evaluationsPerRecharge,
+          });
+        }
+      },
+      () => {}
+    );
+
     return () => {
       unsubSettings();
       unsubCommerce();
       unsubAdaptations();
+      unsubInterviewSettings();
       unsubOffers();
       unsubTemplates();
       unsubPublicStats();
@@ -477,16 +520,16 @@ export default function App() {
     jobOfferText: string;
     proposal: JobAdaptationProposal;
     appliedChangesCount: number;
-  }) => {
-    if (!user) return;
+  }): Promise<string | undefined> => {
+    if (!user) return undefined;
     const rawOffer = info.jobOfferText.trim();
-    if (rawOffer.length < 10) return;
+    if (rawOffer.length < 10) return undefined;
     const firstLine = rawOffer.split('\n').map((s) => s.trim()).find(Boolean) || '';
     const derivedJobTitle =
       info.proposal.proposedHeadline?.after ||
       (firstLine.length >= 3 ? firstLine : 'Offre adaptée');
 
-    await addDoc(collection(db, 'users', user.uid, 'adaptedOffers'), {
+    const created = await addDoc(collection(db, 'users', user.uid, 'adaptedOffers'), {
       userId: user.uid,
       cvKind: info.cvKind,
       cvId: info.cvId.slice(0, 128),
@@ -502,6 +545,7 @@ export default function App() {
       appliedChangesCount: Math.max(0, Math.min(50, info.appliedChangesCount)),
       createdAt: serverTimestamp(),
     });
+    return created.id;
   };
 
   const handleSaveUserCv = async (payload: {
@@ -669,6 +713,30 @@ export default function App() {
     });
   };
 
+  const openClientSpaceRoute = () => {
+    window.history.replaceState({}, '', `${window.location.pathname}?espace=1`);
+    setActivePrivateToken(null);
+    setClientSpaceOpen(true);
+  };
+
+  const openHomeRoute = () => {
+    window.history.replaceState({}, '', window.location.pathname);
+    setActivePrivateToken(null);
+    setClientSpaceOpen(false);
+  };
+
+  const openPrivateLinkRoute = (token: string, openAdapt = false) => {
+    const cleanToken = sanitizePrivateToken(token);
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}?cv=${encodeURIComponent(cleanToken)}`
+    );
+    setClientSpaceOpen(false);
+    setPrivateLinkInitialTab(openAdapt ? 'adapt' : 'edit');
+    setActivePrivateToken(cleanToken);
+  };
+
   // 1. PRIVATE LINK DIRECT ROUTE (?cv=token)
   if (activePrivateToken) {
     return (
@@ -678,36 +746,31 @@ export default function App() {
           templates={allTemplates}
           commerce={commerceSettings}
           adaptationSettings={adaptationSettings}
+          interviewSettings={interviewSettings}
           whatsappCommunityUrl={publicStats.whatsappCommunityUrl}
           user={user}
+          authRedirectError={authRedirectError}
           initialTab={privateLinkInitialTab}
           onOpenAccount={(mode = 'login') => {
             setAccountModalMode(mode);
             setAccountOpen(true);
           }}
-          onOpenClientSpace={() => {
-            setActivePrivateToken(null);
-            setClientSpaceOpen(true);
-          }}
-          onReturnHome={() => {
-            window.history.replaceState({}, '', window.location.pathname);
-            setActivePrivateToken(null);
-            setClientSpaceOpen(false);
-          }}
+          onOpenClientSpace={openClientSpaceRoute}
+          onReturnHome={openHomeRoute}
           onAdaptationApplied={handleRecordAdaptedOffer}
         />
         <AccountModal
           open={accountOpen}
           user={user}
           savedCvs={savedCvs}
+          ownedPrivateLinks={ownedPrivateLinks}
           initialMode={accountModalMode}
           initialAuthError={authRedirectError}
+          autoCloseOnAuth={true}
           onClose={() => setAccountOpen(false)}
-          onOpenClientSpace={() => {
-            setActivePrivateToken(null);
-            setClientSpaceOpen(true);
-          }}
+          onOpenClientSpace={openClientSpaceRoute}
           onOpenSavedCv={handleOpenSavedCv}
+          onOpenPrivateLink={(tok) => openPrivateLinkRoute(tok, false)}
           onDeleteSavedCv={handleDeleteSavedCv}
         />
         <PwaUpdateBanner
@@ -729,6 +792,7 @@ export default function App() {
           settings={homeSettings}
           commerce={commerceSettings}
           adaptationSettings={adaptationSettings}
+          interviewSettings={interviewSettings}
           templates={allTemplates}
           offers={offers}
           onBackPublic={() => {
@@ -755,27 +819,23 @@ export default function App() {
           offers={offers}
           commerce={commerceSettings}
           adaptationSettings={adaptationSettings}
+          interviewSettings={interviewSettings}
           savedCvs={savedCvs}
           ownedPrivateLinks={ownedPrivateLinks}
           adaptedOffers={adaptedOffers}
           interviewSessions={interviewSessions}
           orders={orders}
-          onBackHome={() => {
-            if (window.location.hash === '#/espace') window.location.hash = '';
-            setClientSpaceOpen(false);
-          }}
+          onBackHome={openHomeRoute}
           onOpenSavedCv={(cvDoc, openAdapt) => {
-            setClientSpaceOpen(false);
+            openHomeRoute();
             handleOpenSavedCv(cvDoc, openAdapt);
           }}
           onOpenPrivateLink={(token, openAdapt) => {
-            setClientSpaceOpen(false);
-            setPrivateLinkInitialTab(openAdapt ? 'adapt' : 'edit');
-            setActivePrivateToken(token);
+            openPrivateLinkRoute(token, openAdapt);
           }}
           onDeleteSavedCv={handleDeleteSavedCv}
           onAccountDeleted={() => {
-            setClientSpaceOpen(false);
+            openHomeRoute();
             setWorkspaceOpen(false);
           }}
         />
@@ -836,7 +896,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (user) {
-                    setClientSpaceOpen(true);
+                    openClientSpaceRoute();
                   } else {
                     setAccountModalMode('login');
                     setAccountOpen(true);
@@ -888,7 +948,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setClientSpaceOpen(true)}
+              onClick={openClientSpaceRoute}
               className="whitespace-nowrap shrink-0 py-0.5 border-b-2 border-transparent hover:text-[#0F172A] transition-all duration-200"
             >
               Mon espace
@@ -955,6 +1015,7 @@ export default function App() {
             offers={offers}
             commerce={commerceSettings}
             adaptationSettings={adaptationSettings}
+            interviewSettings={interviewSettings}
             whatsappCommunityUrl={publicStats.whatsappCommunityUrl}
             activeSavedCvDoc={activeSavedCvDoc}
             user={user}
@@ -1060,7 +1121,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setClientSpaceOpen(true);
+                      openClientSpaceRoute();
                       setMenuOpen(false);
                     }}
                     className="w-full text-left px-3.5 py-2.5 rounded-xl bg-[#0F172A]/5 hover:bg-[#0F172A]/10 text-[#0F172A] font-semibold active:scale-[0.98] transition-all duration-200"
@@ -1162,11 +1223,13 @@ export default function App() {
           open={accountOpen}
           user={user}
           savedCvs={savedCvs}
+          ownedPrivateLinks={ownedPrivateLinks}
           initialMode={accountModalMode}
           initialAuthError={authRedirectError}
           onClose={() => setAccountOpen(false)}
-          onOpenClientSpace={() => setClientSpaceOpen(true)}
+          onOpenClientSpace={openClientSpaceRoute}
           onOpenSavedCv={(cvDoc) => handleOpenSavedCv(cvDoc)}
+          onOpenPrivateLink={(tok) => openPrivateLinkRoute(tok, false)}
           onDeleteSavedCv={handleDeleteSavedCv}
         />
 

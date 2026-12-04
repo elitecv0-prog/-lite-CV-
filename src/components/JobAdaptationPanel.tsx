@@ -1,25 +1,36 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   FileUp,
   Loader2,
   Lock,
   MessageCircle,
+  MessageSquare,
+  RefreshCw,
   Sparkles,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { addDoc, collection, doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { DEFAULT_INTERVIEW_SETTINGS } from '../data/templates';
 import { fileToBase64 } from '../lib/exportCv';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  generateInterviewPrepFromServer,
+  persistInterviewSession,
+} from '../lib/interviewSessions';
 import { buildWhatsAppUrl, formatCurrencyAmount } from '../lib/pricing';
 import {
   AdaptationSettings,
   CommerceSettings,
   CvData,
+  InterviewSessionDoc,
+  InterviewSettings,
   JobAdaptationProposal,
 } from '../types/cv';
+import { InterviewCoachPanel, InterviewPrepDraft } from './InterviewCoachPanel';
 
 export interface AdaptationQuotaView {
   adaptationsRemaining: number;
@@ -34,6 +45,7 @@ interface JobAdaptationPanelProps {
   cvRef: { kind: 'privateLink'; id: string } | { kind: 'userCv'; id: string | null };
   quota: AdaptationQuotaView;
   adaptationSettings: AdaptationSettings;
+  interviewSettings?: InterviewSettings;
   commerce: CommerceSettings;
   user: User | null;
   onEnsureUserCvId?: () => Promise<string | null>;
@@ -49,7 +61,7 @@ interface JobAdaptationPanelProps {
     jobOfferText: string;
     proposal: JobAdaptationProposal;
     appliedChangesCount: number;
-  }) => Promise<void>;
+  }) => Promise<string | void>;
 }
 
 type ChangeDecision = 'pending' | 'accepted' | 'rejected';
@@ -60,6 +72,7 @@ export const JobAdaptationPanel: React.FC<JobAdaptationPanelProps> = ({
   cvRef,
   quota,
   adaptationSettings,
+  interviewSettings = DEFAULT_INTERVIEW_SETTINGS,
   commerce,
   user,
   onEnsureUserCvId,
@@ -78,6 +91,40 @@ export const JobAdaptationPanel: React.FC<JobAdaptationPanelProps> = ({
   const [proposal, setProposal] = useState<JobAdaptationProposal | null>(null);
   const [decisions, setDecisions] = useState<Record<string, ChangeDecision>>({});
   const [includeCoverLetter, setIncludeCoverLetter] = useState(true);
+
+  // Post-adaptation Interview Prep state
+  const [lastAdaptedOffer, setLastAdaptedOffer] = useState<{
+    cvDataSnapshot: CvData;
+    cvTitle: string;
+    jobTitle: string;
+    jobOfferText: string;
+    adaptedOfferId?: string;
+  } | null>(null);
+  const [prepLoading, setPrepLoading] = useState(false);
+  const [prepError, setPrepError] = useState('');
+  const [prepSession, setPrepSession] = useState<InterviewSessionDoc | null>(null);
+  const [prepDraft, setPrepDraft] = useState<InterviewPrepDraft | null>(null);
+
+  // If an anonymous client generated an interview prep draft and then signed in, persist it automatically
+  useEffect(() => {
+    if (!user || !prepDraft || prepSession) return;
+    let cancelled = false;
+    void persistInterviewSession({
+      user,
+      interviewSettings,
+      ...prepDraft,
+    })
+      .then((saved) => {
+        if (!cancelled) {
+          setPrepSession(saved);
+          setPrepDraft(null);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user, prepDraft, prepSession, interviewSettings]);
 
   const maxRecharges = adaptationSettings.maxRecharges;
   const rechargePriceLabel = formatCurrencyAmount(
@@ -243,25 +290,50 @@ export const JobAdaptationPanel: React.FC<JobAdaptationPanelProps> = ({
         patch.experiences = nextExps;
       }
 
+      const updatedCvSnapshot: CvData = {
+        ...cvData,
+        ...patch,
+      };
+      const appliedOfferText = jobOffer.trim();
+      const firstLine = appliedOfferText.split('\n').map((s) => s.trim()).find(Boolean) || '';
+      const derivedJobTitle =
+        proposal.proposedHeadline?.after ||
+        (firstLine.length >= 3 ? firstLine.slice(0, 110) : 'Poste visé');
+
       await onApplyAcceptedChanges({
         cvPatch: patch,
         ...(includeCoverLetter && proposal.coverLetter ? { coverLetter: proposal.coverLetter } : {}),
       });
 
+      let recordedOfferId: string | undefined;
       if (onAdaptationApplied && cvRef.id) {
         try {
-          await onAdaptationApplied({
+          const maybeId = await onAdaptationApplied({
             cvKind: cvRef.kind,
             cvId: cvRef.id,
             cvTitle: cvTitle || cvData.fullName || 'Mon CV',
-            jobOfferText: jobOffer.trim(),
+            jobOfferText: appliedOfferText,
             proposal,
             appliedChangesCount: acceptedKeys.length,
           });
+          if (typeof maybeId === 'string' && maybeId) {
+            recordedOfferId = maybeId;
+          }
         } catch {
           // Non-blocking history recording
         }
       }
+
+      setLastAdaptedOffer({
+        cvDataSnapshot: updatedCvSnapshot,
+        cvTitle: cvTitle || cvData.fullName || 'Mon CV',
+        jobTitle: derivedJobTitle,
+        jobOfferText: appliedOfferText,
+        adaptedOfferId: recordedOfferId,
+      });
+      setPrepSession(null);
+      setPrepDraft(null);
+      setPrepError('');
 
       setProposal(null);
       setDecisions({});
@@ -271,6 +343,50 @@ export const JobAdaptationPanel: React.FC<JobAdaptationPanelProps> = ({
       setError(err instanceof Error ? err.message : 'Erreur lors de l’application des changements.');
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handlePrepareInterviewFromAdaptation = async () => {
+    if (!lastAdaptedOffer) return;
+    setPrepError('');
+    setPrepLoading(true);
+    try {
+      const generated = await generateInterviewPrepFromServer({
+        cvData: lastAdaptedOffer.cvDataSnapshot,
+        jobOffer: lastAdaptedOffer.jobOfferText,
+      });
+      const draft: InterviewPrepDraft = {
+        cvKind: cvRef.kind,
+        cvId: cvRef.id || undefined,
+        cvTitle: lastAdaptedOffer.cvTitle,
+        adaptedOfferId: lastAdaptedOffer.adaptedOfferId,
+        jobTitle: lastAdaptedOffer.jobTitle,
+        jobOfferText: lastAdaptedOffer.jobOfferText,
+        pitch60s: generated.pitch60s,
+        questions: generated.questions,
+        questionsForRecruiter: generated.questionsForRecruiter,
+        practicalTips: generated.practicalTips,
+      };
+      if (user) {
+        const saved = await persistInterviewSession({
+          user,
+          interviewSettings,
+          ...draft,
+        });
+        setPrepSession(saved);
+        setPrepDraft(null);
+      } else {
+        setPrepSession(null);
+        setPrepDraft(draft);
+      }
+    } catch (err) {
+      setPrepError(
+        err instanceof Error
+          ? err.message
+          : "Le service de préparation à l'entretien est très sollicité en ce moment. Réessayez dans un instant."
+      );
+    } finally {
+      setPrepLoading(false);
     }
   };
 
@@ -609,6 +725,91 @@ export const JobAdaptationPanel: React.FC<JobAdaptationPanelProps> = ({
               Appliquer les changements acceptés
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Post-Adaptation Interview Prep Callout & Coach */}
+      {lastAdaptedOffer && (
+        <div className="rounded-2xl border border-[#C9A24D]/65 bg-white p-4 space-y-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0 flex-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
+                Étape suivante recommandée
+              </p>
+              <h4 className="text-sm font-bold text-[#0F172A] font-display">
+                Préparer l’entretien pour « {lastAdaptedOffer.jobTitle} »
+              </h4>
+              <p className="text-[11px] text-[#64748B]">
+                Fiche gratuite incluse (présentation 60s, 10 questions probables, méthode STAR, PDF) +{' '}
+                {interviewSettings.includedEvaluations} évaluations offertes.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={prepLoading}
+              onClick={() => void handlePrepareInterviewFromAdaptation()}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs font-bold text-[#C9A24D] shadow-sm disabled:opacity-50 min-h-[42px] shrink-0"
+            >
+              {prepLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Préparation en cours...
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="w-4 h-4" />
+                  Préparer l’entretien
+                </>
+              )}
+            </button>
+          </div>
+
+          {prepError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <p className="text-xs font-medium text-rose-800">{prepError}</p>
+              </div>
+              <button
+                type="button"
+                disabled={prepLoading}
+                onClick={() => void handlePrepareInterviewFromAdaptation()}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-700 hover:bg-rose-800 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Réessayer
+              </button>
+            </div>
+          )}
+
+          {(prepSession || prepDraft) && (
+            <InterviewCoachPanel
+              user={user}
+              cvData={lastAdaptedOffer.cvDataSnapshot}
+              commerce={commerce}
+              interviewSettings={interviewSettings}
+              session={prepSession}
+              draft={prepDraft}
+              onRequireAuth={onRequireAuth}
+              onSaveDraftToSpace={
+                user && prepDraft
+                  ? async () => {
+                      const saved = await persistInterviewSession({
+                        user,
+                        interviewSettings,
+                        ...prepDraft,
+                      });
+                      setPrepSession(saved);
+                      setPrepDraft(null);
+                      return saved;
+                    }
+                  : undefined
+              }
+              onSessionUpdated={(patch) =>
+                setPrepSession((prev) => (prev ? { ...prev, ...patch } : prev))
+              }
+            />
+          )}
         </div>
       )}
     </div>

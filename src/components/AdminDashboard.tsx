@@ -17,6 +17,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MessageSquare,
   Minus,
   Plus,
   RefreshCw,
@@ -33,6 +34,7 @@ import { User } from 'firebase/auth';
 import {
   addDoc,
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -46,7 +48,12 @@ import {
   Timestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { ACCENT_PALETTE, DEFAULT_ADAPTATION_SETTINGS, EMPTY_CV_DATA } from '../data/templates';
+import {
+  ACCENT_PALETTE,
+  DEFAULT_ADAPTATION_SETTINGS,
+  DEFAULT_INTERVIEW_SETTINGS,
+  EMPTY_CV_DATA,
+} from '../data/templates';
 import {
   ADMIN_EMAIL,
   isAdminEmail,
@@ -98,6 +105,8 @@ import {
   CvData,
   CvTemplate,
   HomeSettings,
+  InterviewSessionDoc,
+  InterviewSettings,
   OfferItem,
   PrivateLinkDoc,
   PublicStatsDoc,
@@ -114,12 +123,21 @@ interface AdminDashboardProps {
   settings: HomeSettings;
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  interviewSettings?: InterviewSettings;
   templates: CvTemplate[];
   offers: OfferItem[];
   onBackPublic: () => void;
 }
 
-type AdminTab = 'links' | 'clients' | 'adaptations' | 'offers' | 'commerce' | 'templates' | 'home';
+type AdminTab =
+  | 'links'
+  | 'clients'
+  | 'adaptations'
+  | 'interviews'
+  | 'offers'
+  | 'commerce'
+  | 'templates'
+  | 'home';
 
 const LAYOUT_OPTIONS: { value: TemplateLayout; label: string }[] = [
   { value: 'classic-serif', label: 'Classique Serif' },
@@ -150,6 +168,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   settings,
   commerce,
   adaptationSettings,
+  interviewSettings = DEFAULT_INTERVIEW_SETTINGS,
   templates,
   offers,
   onBackPublic,
@@ -252,6 +271,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [loadingLogsKey, setLoadingLogsKey] = useState<string | null>(null);
   const [logsByTarget, setLogsByTarget] = useState<Record<string, AdaptationLogEntry[]>>({});
 
+  // Interview Settings & Sessions Management State
+  const [interviewSessionsList, setInterviewSessionsList] = useState<InterviewSessionDoc[]>([]);
+  const [includedEvaluationsInput, setIncludedEvaluationsInput] = useState<number>(
+    interviewSettings?.includedEvaluations ?? DEFAULT_INTERVIEW_SETTINGS.includedEvaluations
+  );
+  const [evalRechargePriceInput, setEvalRechargePriceInput] = useState<number>(
+    interviewSettings?.rechargePriceAmount ?? DEFAULT_INTERVIEW_SETTINGS.rechargePriceAmount
+  );
+  const [evaluationsPerRechargeInput, setEvaluationsPerRechargeInput] = useState<number>(
+    interviewSettings?.evaluationsPerRecharge ?? DEFAULT_INTERVIEW_SETTINGS.evaluationsPerRecharge
+  );
+  const [savingInterviewSettings, setSavingInterviewSettings] = useState(false);
+  const [interviewSavedMsg, setInterviewSavedMsg] = useState('');
+  const [evalSearch, setEvalSearch] = useState('');
+  const [evalCustomDeltas, setEvalCustomDeltas] = useState<Record<string, number>>({});
+  const [evalActionKey, setEvalActionKey] = useState<string | null>(null);
+
   // Public Counter, Community URL & Admin Client List
   const [publicStats, setPublicStats] = useState<PublicStatsDoc>(DEFAULT_PUBLIC_STATS);
   const [unlockedClients, setUnlockedClients] = useState<UnlockedClientDoc[]>([]);
@@ -293,6 +329,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       adaptationSettings?.maxRecharges ?? DEFAULT_ADAPTATION_SETTINGS.maxRecharges
     );
   }, [adaptationSettings]);
+
+  useEffect(() => {
+    setIncludedEvaluationsInput(
+      interviewSettings?.includedEvaluations ?? DEFAULT_INTERVIEW_SETTINGS.includedEvaluations
+    );
+    setEvalRechargePriceInput(
+      interviewSettings?.rechargePriceAmount ?? DEFAULT_INTERVIEW_SETTINGS.rechargePriceAmount
+    );
+    setEvaluationsPerRechargeInput(
+      interviewSettings?.evaluationsPerRecharge ?? DEFAULT_INTERVIEW_SETTINGS.evaluationsPerRecharge
+    );
+  }, [interviewSettings]);
 
   // Verify single admin identity (client + server-side ID token check)
   useEffect(() => {
@@ -336,11 +384,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setClientCvs([]);
       return;
     }
-    const qLinks = query(collection(db, 'privateLinks'), orderBy('createdAt', 'desc'));
     const unsubLinks = onSnapshot(
-      qLinks,
+      collection(db, 'privateLinks'),
       (snap) => {
-        const rows: PrivateLinkDoc[] = snap.docs.map((d) => d.data() as PrivateLinkDoc);
+        const rows: PrivateLinkDoc[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as PrivateLinkDoc),
+            token: (d.data() as Partial<PrivateLinkDoc>).token || d.id,
+          }))
+          .sort((a, b) => (parseTimestampMs(b.createdAt) || 0) - (parseTimestampMs(a.createdAt) || 0));
         setPrivateLinks(rows);
       },
       (err) => {
@@ -348,14 +400,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     );
 
-    const qCvs = query(collection(db, 'userCvs'), orderBy('updatedAt', 'desc'));
     const unsubCvs = onSnapshot(
-      qCvs,
+      collection(db, 'userCvs'),
       (snap) => {
-        const rows: UserCvDoc[] = snap.docs.map((d) => ({
-          ...(d.data() as Omit<UserCvDoc, 'id'>),
-          id: d.id,
-        }));
+        const rows: UserCvDoc[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<UserCvDoc, 'id'>),
+            id: d.id,
+          }))
+          .sort(
+            (a, b) =>
+              (parseTimestampMs(b.updatedAt) || parseTimestampMs(b.createdAt) || 0) -
+              (parseTimestampMs(a.updatedAt) || parseTimestampMs(a.createdAt) || 0)
+          );
         setClientCvs(rows);
       },
       () => {}
@@ -400,11 +457,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       () => {}
     );
 
+    const unsubInterviewSessions = onSnapshot(
+      collectionGroup(db, 'interviewSessions'),
+      (snap) => {
+        const rows: InterviewSessionDoc[] = snap.docs
+          .map((d) => {
+            const raw = d.data() as Partial<InterviewSessionDoc>;
+            return {
+              ...(raw as InterviewSessionDoc),
+              id: d.id,
+              userId: raw.userId || d.ref.parent.parent?.id || '',
+            };
+          })
+          .filter((row) => Boolean(row.userId))
+          .sort(
+            (a, b) =>
+              (parseTimestampMs(b.updatedAt) || parseTimestampMs(b.createdAt) || 0) -
+              (parseTimestampMs(a.updatedAt) || parseTimestampMs(a.createdAt) || 0)
+          );
+        setInterviewSessionsList(rows);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'interviewSessions');
+      }
+    );
+
     return () => {
       unsubLinks();
       unsubCvs();
       unsubPublicStats();
       unsubClients();
+      unsubInterviewSessions();
     };
   }, [isVerifiedAdmin]);
 
@@ -911,8 +994,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       });
 
       if (link.hasPdfFile) {
-        const pdfSnap = await getDoc(doc(db, 'privateLinks', link.token, 'unlockedFiles', 'pdf'));
-        if (pdfSnap.exists()) {
+        const pdfSnap = await getDoc(
+          doc(db, 'privateLinks', link.token, 'unlockedFiles', 'pdf')
+        ).catch(() => null);
+        if (pdfSnap && pdfSnap.exists()) {
           const pdfData = pdfSnap.data() as Record<string, unknown>;
           await setDoc(doc(db, 'privateLinks', newToken, 'unlockedFiles', 'pdf'), {
             fileType: 'pdf',
@@ -926,8 +1011,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
 
       if (link.hasWordFile) {
-        const wordSnap = await getDoc(doc(db, 'privateLinks', link.token, 'unlockedFiles', 'word'));
-        if (wordSnap.exists()) {
+        const wordSnap = await getDoc(
+          doc(db, 'privateLinks', link.token, 'unlockedFiles', 'word')
+        ).catch(() => null);
+        if (wordSnap && wordSnap.exists()) {
           const wordData = wordSnap.data() as Record<string, unknown>;
           await setDoc(doc(db, 'privateLinks', newToken, 'unlockedFiles', 'word'), {
             fileType: 'word',
@@ -1430,6 +1517,107 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleSaveInterviewSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingInterviewSettings(true);
+    setInterviewSavedMsg('');
+    try {
+      const nextIncluded = Math.max(
+        0,
+        Math.min(100, Math.round(Number(includedEvaluationsInput) || 0))
+      );
+      const nextPrice = Math.max(0, Math.min(1000000, Number(evalRechargePriceInput) || 0));
+      const nextPerRecharge = Math.max(
+        1,
+        Math.min(100, Math.round(Number(evaluationsPerRechargeInput) || 1))
+      );
+      await setDoc(doc(db, 'settings', 'interview'), {
+        includedEvaluations: nextIncluded,
+        rechargePriceAmount: nextPrice,
+        evaluationsPerRecharge: nextPerRecharge,
+        updatedAt: serverTimestamp(),
+      });
+      setInterviewSavedMsg('Réglages des entretiens enregistrés et appliqués immédiatement.');
+      setTimeout(() => setInterviewSavedMsg(''), 3000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'settings/interview');
+    } finally {
+      setSavingInterviewSettings(false);
+    }
+  };
+
+  const handleAdjustInterviewEvaluations = async (params: {
+    userId: string;
+    sessionId: string;
+    currentRemaining: number;
+    delta: number;
+  }) => {
+    if (!params.userId || !params.sessionId) return;
+    const key = `${params.userId}:${params.sessionId}`;
+    setEvalActionKey(key);
+    try {
+      const nextRemaining = Math.max(0, Math.min(500, params.currentRemaining + params.delta));
+      await updateDoc(doc(db, 'users', params.userId, 'interviewSessions', params.sessionId), {
+        evaluationsRemaining: nextRemaining,
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${params.userId}/interviewSessions/${params.sessionId}`
+      );
+    } finally {
+      setEvalActionKey(null);
+    }
+  };
+
+  const handleDismissInterviewRecharge = async (userId: string, sessionId: string) => {
+    if (!userId || !sessionId) return;
+    const key = `${userId}:${sessionId}`;
+    setEvalActionKey(key);
+    try {
+      await updateDoc(doc(db, 'users', userId, 'interviewSessions', sessionId), {
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${userId}/interviewSessions/${sessionId}`
+      );
+    } finally {
+      setEvalActionKey(null);
+    }
+  };
+
+  const handleToggleInterviewUnlimited = async (
+    userId: string,
+    sessionId: string,
+    currentUnlimited: boolean
+  ) => {
+    if (!userId || !sessionId) return;
+    const key = `${userId}:${sessionId}`;
+    setEvalActionKey(key);
+    try {
+      await updateDoc(doc(db, 'users', userId, 'interviewSessions', sessionId), {
+        unlimitedEvaluations: !currentUnlimited,
+        rechargeRequested: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${userId}/interviewSessions/${sessionId}`
+      );
+    } finally {
+      setEvalActionKey(null);
+    }
+  };
+
   // --- SINGLE ADMIN LOGIN / ACCESS DENIED GATE ---
   if (checkingAuth) {
     return (
@@ -1689,6 +1877,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const pendingRechargeCount =
           privateLinks.filter((l) => l.rechargeRequested).length +
           clientCvs.filter((c) => c.rechargeRequested).length;
+        const pendingEvalCount = interviewSessionsList.filter((s) => s.rechargeRequested).length;
         return (
           <div className="bg-white border-b border-slate-200 px-4">
             <div className="max-w-7xl mx-auto flex gap-2 overflow-x-auto no-scrollbar">
@@ -1702,6 +1891,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       ? `Adaptations (${pendingRechargeCount} en attente)`
                       : 'Adaptations',
                   icon: Sparkles,
+                },
+                {
+                  id: 'interviews',
+                  label:
+                    pendingEvalCount > 0
+                      ? `Entretiens (${pendingEvalCount} en attente)`
+                      : 'Entretiens',
+                  icon: MessageSquare,
                 },
                 { id: 'offers', label: `Tarifs (${offers.length})`, icon: Tag },
                 { id: 'commerce', label: 'Devises & Paiement', icon: Coins },
@@ -2887,6 +3084,361 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 )}
                               </div>
                             )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* TAB: INTERVIEWS & EVALUATION QUOTAS */}
+        {activeTab === 'interviews' && (() => {
+          const defaultPerRecharge = Math.max(
+            1,
+            interviewSettings?.evaluationsPerRecharge ??
+              DEFAULT_INTERVIEW_SETTINGS.evaluationsPerRecharge
+          );
+          const pendingEvalSessions = interviewSessionsList.filter((s) => s.rechargeRequested);
+          const evalTerm = evalSearch.trim().toLowerCase();
+          const filteredEvalSessions = evalTerm
+            ? interviewSessionsList.filter(
+                (s) =>
+                  (s.clientName || '').toLowerCase().includes(evalTerm) ||
+                  (s.userEmail || '').toLowerCase().includes(evalTerm) ||
+                  (s.jobTitle || '').toLowerCase().includes(evalTerm) ||
+                  (s.cvTitle || '').toLowerCase().includes(evalTerm)
+              )
+            : interviewSessionsList;
+
+          return (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Settings Form */}
+              <form
+                onSubmit={handleSaveInterviewSettings}
+                className="lg:col-span-4 rounded-2xl bg-white border border-slate-200 p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="w-5 h-5 text-blue-700" />
+                  <h2 className="text-base font-bold text-slate-900 font-display">
+                    Réglages des entretiens
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Configurez le nombre d’évaluations incluses par offre, le tarif d’une recharge et
+                  le nombre d’évaluations ajoutées lors d’une recharge.
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Évaluations incluses par offre
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    required
+                    value={includedEvaluationsInput}
+                    onChange={(e) => setIncludedEvaluationsInput(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Prix d’une recharge d’évaluations ({commerce.primaryCurrency})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    step="any"
+                    required
+                    value={evalRechargePriceInput}
+                    onChange={(e) => setEvalRechargePriceInput(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Affiché aux clients :{' '}
+                    <span className="font-semibold text-slate-800">
+                      {formatCurrencyAmount(
+                        Number(evalRechargePriceInput) || 0,
+                        commerce.primaryCurrency
+                      )}
+                    </span>
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Évaluations ajoutées par recharge
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    required
+                    value={evaluationsPerRechargeInput}
+                    onChange={(e) => setEvaluationsPerRechargeInput(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingInterviewSettings}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {savingInterviewSettings && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Enregistrer les réglages
+                </button>
+
+                {interviewSavedMsg && (
+                  <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    {interviewSavedMsg}
+                  </p>
+                )}
+              </form>
+
+              {/* Right Column: Pending Requests + Searchable Interview Sessions */}
+              <div className="lg:col-span-8 space-y-5">
+                {pendingEvalSessions.length > 0 && (
+                  <div className="rounded-2xl bg-amber-50/90 border border-amber-200 p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-700" />
+                      <h3 className="text-sm font-bold text-amber-950 font-display">
+                        Recharges d’évaluations en attente ({pendingEvalSessions.length})
+                      </h3>
+                    </div>
+                    <div className="space-y-2.5">
+                      {pendingEvalSessions.map((session) => {
+                        const rowKey = `${session.userId}:${session.id}`;
+                        const qty = Math.max(1, evalCustomDeltas[rowKey] ?? defaultPerRecharge);
+                        const busy = evalActionKey === rowKey;
+                        const currentRem =
+                          typeof session.evaluationsRemaining === 'number'
+                            ? session.evaluationsRemaining
+                            : 0;
+                        return (
+                          <div
+                            key={`pending-eval-${rowKey}`}
+                            className="rounded-xl bg-white border border-amber-200 p-3 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div>
+                              <p className="text-xs font-bold text-slate-900">
+                                {session.clientName || session.userEmail || 'Client'} —{' '}
+                                {session.jobTitle}
+                              </p>
+                              <p className="text-[11px] text-slate-500 mt-0.5 font-mono-tabular">
+                                CV : {session.cvTitle || 'CV'} · Restantes : {currentRem} ·
+                                Utilisées : {session.evaluationsUsed || 0}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="text-[11px] font-semibold text-slate-600">
+                                Créditer :
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={qty}
+                                onChange={(e) =>
+                                  setEvalCustomDeltas((prev) => ({
+                                    ...prev,
+                                    [rowKey]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                className="w-16 rounded-lg border border-slate-200 px-2 py-1 text-xs font-mono-tabular text-center"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleAdjustInterviewEvaluations({
+                                    userId: session.userId,
+                                    sessionId: session.id,
+                                    currentRemaining: currentRem,
+                                    delta: qty,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                Valider (+{qty})
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleDismissInterviewRecharge(session.userId, session.id)
+                                }
+                                className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                              >
+                                Ignorer
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 font-display">
+                      Préparations et quotas d’entretien ({filteredEvalSessions.length})
+                    </h3>
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={evalSearch}
+                        onChange={(e) => setEvalSearch(e.target.value)}
+                        placeholder="Rechercher par client, offre ou e-mail..."
+                        className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredEvalSessions.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-4 text-center">
+                      Aucune préparation d’entretien trouvée.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredEvalSessions.map((session) => {
+                        const rowKey = `${session.userId}:${session.id}`;
+                        const qty = Math.max(1, evalCustomDeltas[rowKey] ?? defaultPerRecharge);
+                        const busy = evalActionKey === rowKey;
+                        const currentRem =
+                          typeof session.evaluationsRemaining === 'number'
+                            ? session.evaluationsRemaining
+                            : 0;
+                        const evaluatedCount = Object.keys(session.evaluations || {}).length;
+                        const unlimited = Boolean(session.unlimitedEvaluations);
+
+                        return (
+                          <div
+                            key={rowKey}
+                            className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <p className="text-sm font-bold text-slate-900">
+                                    {session.clientName || session.userEmail || 'Client'}
+                                  </p>
+                                  {session.userEmail && (
+                                    <span className="text-[11px] text-slate-500 bg-white border border-slate-200 rounded-md px-2 py-0.5">
+                                      {session.userEmail}
+                                    </span>
+                                  )}
+                                  {unlimited && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-2 py-0.5">
+                                      <InfinityIcon className="w-3 h-3" />
+                                      Illimité
+                                    </span>
+                                  )}
+                                  {session.rechargeRequested && (
+                                    <span className="text-[11px] font-bold text-amber-800 bg-amber-100 border border-amber-300 rounded-md px-2 py-0.5">
+                                      Paiement signalé
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs font-semibold text-slate-700 mt-0.5">
+                                  Offre : {session.jobTitle}
+                                  {session.cvTitle ? ` · CV : ${session.cvTitle}` : ''}
+                                </p>
+                              </div>
+
+                              <div className="text-right font-mono-tabular">
+                                <p className="text-xs font-bold text-slate-900">
+                                  {unlimited
+                                    ? 'Évaluations : Illimité'
+                                    : `Évaluations restantes : ${currentRem}`}
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  Utilisées : {session.evaluationsUsed || 0} · Réponses évaluées :{' '}
+                                  {evaluatedCount}/{session.questions?.length || 0}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80">
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={qty}
+                                onChange={(e) =>
+                                  setEvalCustomDeltas((prev) => ({
+                                    ...prev,
+                                    [rowKey]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                aria-label="Nombre d'évaluations"
+                                className="w-16 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-center"
+                              />
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleAdjustInterviewEvaluations({
+                                    userId: session.userId,
+                                    sessionId: session.id,
+                                    currentRemaining: currentRem,
+                                    delta: qty,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl bg-blue-700 hover:bg-blue-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                Ajouter (+{qty})
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busy || currentRem <= 0}
+                                onClick={() =>
+                                  void handleAdjustInterviewEvaluations({
+                                    userId: session.userId,
+                                    sessionId: session.id,
+                                    currentRemaining: currentRem,
+                                    delta: -qty,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-700 px-3 py-1.5 text-xs font-semibold text-slate-700 disabled:opacity-40"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                                Retirer
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void handleToggleInterviewUnlimited(
+                                    session.userId,
+                                    session.id,
+                                    unlimited
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                                  unlimited
+                                    ? 'bg-indigo-700 border-indigo-700 text-white hover:bg-indigo-800'
+                                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                }`}
+                              >
+                                <InfinityIcon className="w-3.5 h-3.5" />
+                                {unlimited ? 'Désactiver l’illimité' : 'Illimité exceptionnel'}
+                              </button>
+                            </div>
                           </div>
                         );
                       })}

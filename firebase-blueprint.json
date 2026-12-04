@@ -103,6 +103,18 @@
       },
       "required": ["includedAdaptations", "rechargePriceAmount", "maxRecharges", "updatedAt"]
     },
+    "InterviewSettings": {
+      "title": "InterviewSettings",
+      "description": "Paramètres globaux des évaluations d'entraînement aux entretiens gérés par l'administrateur.",
+      "type": "object",
+      "properties": {
+        "includedEvaluations": { "type": "number" },
+        "rechargePriceAmount": { "type": "number" },
+        "evaluationsPerRecharge": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["includedEvaluations", "rechargePriceAmount", "evaluationsPerRecharge", "updatedAt"]
+    },
     "AdaptationLog": {
       "title": "AdaptationLog",
       "description": "Entrée d'historique horodatée des ajouts, retraits, demandes de recharge et adaptations utilisées.",
@@ -151,7 +163,7 @@
       "description": "Lien privé unique non devinable généré par l'administrateur pour un CV client.",
       "type": "object",
       "properties": {
-        "token": { "type": "string", "minLength": 12, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "token": { "type": "string", "minLength": 8, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "clientName": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 140 },
         "status": { "type": "string", "enum": ["locked", "unlocked"] },
@@ -205,17 +217,32 @@
     },
     "InterviewSession": {
       "title": "InterviewSession",
-      "description": "Session d'entraînement aux entretiens sauvegardée pour le client.",
+      "description": "Fiche de préparation et session d'entraînement aux entretiens sauvegardée par offre pour le client.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "clientName": { "type": "string", "maxLength": 140 },
+        "cvKind": { "type": "string", "enum": ["userCv", "privateLink"] },
+        "cvId": { "type": "string", "maxLength": 128 },
         "cvTitle": { "type": "string", "maxLength": 140 },
+        "adaptedOfferId": { "type": "string", "maxLength": 128 },
         "jobTitle": { "type": "string", "maxLength": 140 },
         "jobOfferText": { "type": "string", "maxLength": 12000 },
-        "questions": { "type": "array", "description": "Questions générées" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "pitch60s": { "type": "string", "maxLength": 5000 },
+        "questions": { "type": "array", "description": "10 questions probables structurées" },
+        "questionsForRecruiter": { "type": "array", "description": "5 questions à poser au recruteur" },
+        "practicalTips": { "type": "object", "description": "Conseils pratiques (préparation, ponctualité, tenue, attitude)" },
+        "evaluations": { "type": "object", "description": "Réponses évaluées par l'IA indexées par question" },
+        "evaluationsRemaining": { "type": "number" },
+        "evaluationsUsed": { "type": "number" },
+        "unlimitedEvaluations": { "type": "boolean" },
+        "rechargeRequested": { "type": "boolean" },
+        "rechargeRequestedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "cvTitle", "jobTitle", "jobOfferText", "questions", "createdAt"]
+      "required": ["userId", "cvTitle", "jobTitle", "jobOfferText", "questions", "evaluationsRemaining", "evaluationsUsed", "createdAt", "updatedAt"]
     },
     "UnlockedFile": {
       "title": "UnlockedFile",
@@ -279,7 +306,7 @@
   "firestore": {
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/HomeSettings" },
-      "description": "Réglages globaux de l'accueil (home), des devises/paiement (commerce) et des quotas d'adaptation (adaptations)."
+      "description": "Réglages globaux de l'accueil (home), des devises/paiement (commerce), des quotas d'adaptation (adaptations) et des évaluations d'entretien (interview)."
     },
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },

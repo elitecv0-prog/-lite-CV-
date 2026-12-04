@@ -284,10 +284,27 @@ export interface AtsReport {
   checklist: { label: string; passed: boolean }[];
 }
 
+export interface InterviewSettings {
+  includedEvaluations: number;
+  rechargePriceAmount: number;
+  evaluationsPerRecharge: number;
+  updatedAt?: unknown;
+}
+
+export interface InterviewPracticalTips {
+  preparation: string[];
+  punctuality: string[];
+  attire: string[];
+  attitude: string[];
+}
+
 export interface InterviewQuestion {
   id: string;
   category: string;
   question: string;
+  whyAsked?: string;
+  answerStructure?: string;
+  isBehavioral?: boolean;
   sampleAnswer: string;
   tip: string;
 }
@@ -295,18 +312,48 @@ export interface InterviewQuestion {
 export interface InterviewFeedback {
   score: number;
   feedback: string;
+  strengths?: string[];
+  improvements?: string[];
   improvedAnswer: string;
   keyTip: string;
+}
+
+export interface InterviewEvaluationEntry {
+  questionId: string;
+  question: string;
+  userAnswer: string;
+  score: number;
+  feedback: string;
+  strengths: string[];
+  improvements: string[];
+  improvedAnswer: string;
+  keyTip: string;
+  evaluatedAt: string;
 }
 
 export interface InterviewSessionDoc {
   id: string;
   userId: string;
+  userEmail?: string;
+  clientName?: string;
+  cvKind?: 'userCv' | 'privateLink';
+  cvId?: string;
   cvTitle: string;
+  adaptedOfferId?: string;
   jobTitle: string;
   jobOfferText: string;
+  pitch60s?: string;
   questions: InterviewQuestion[];
+  questionsForRecruiter?: string[];
+  practicalTips?: InterviewPracticalTips;
+  evaluations?: Record<string, InterviewEvaluationEntry>;
+  evaluationsRemaining?: number;
+  evaluationsUsed?: number;
+  unlimitedEvaluations?: boolean;
+  rechargeRequested?: boolean;
+  rechargeRequestedAt?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface PaymentOrderDoc {

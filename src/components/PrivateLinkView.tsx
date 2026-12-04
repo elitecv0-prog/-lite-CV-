@@ -53,6 +53,7 @@ import { buildWhatsAppUrl } from '../lib/pricing';
 import {
   isPrivateLinkInvalidOrExpired,
   isValidPrivateTokenFormat,
+  sanitizePrivateToken,
 } from '../lib/privateLinks';
 import { sanitizeCommunityUrl } from '../lib/publicStats';
 import {
@@ -61,6 +62,7 @@ import {
   CvData,
   CvFontFamily,
   CvTemplate,
+  InterviewSettings,
   JobAdaptationProposal,
   PrivateLinkDoc,
   UnlockedFileDoc,
@@ -74,8 +76,10 @@ interface PrivateLinkViewProps {
   templates: CvTemplate[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  interviewSettings?: InterviewSettings;
   whatsappCommunityUrl?: string;
   user: User | null;
+  authRedirectError?: string;
   initialTab?: UnlockedPanelTab;
   onOpenAccount: (initialMode?: 'login' | 'register') => void;
   onOpenClientSpace?: () => void;
@@ -87,7 +91,7 @@ interface PrivateLinkViewProps {
     jobOfferText: string;
     proposal: JobAdaptationProposal;
     appliedChangesCount: number;
-  }) => Promise<void>;
+  }) => Promise<string | void>;
 }
 
 type UnlockedPanelTab = 'edit' | 'design' | 'adapt';
@@ -103,8 +107,10 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   templates,
   commerce,
   adaptationSettings,
+  interviewSettings,
   whatsappCommunityUrl = '',
   user,
+  authRedirectError = '',
   initialTab = 'edit',
   onOpenAccount,
   onOpenClientSpace,
@@ -112,7 +118,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   onAdaptationApplied,
 }) => {
   const safeCommunityUrl = sanitizeCommunityUrl(whatsappCommunityUrl);
-  const normalizedToken = token.trim();
+  const normalizedToken = sanitizePrivateToken(token);
   const [linkDoc, setLinkDoc] = useState<PrivateLinkDoc | null>(null);
   const [loading, setLoading] = useState(true);
   const [invalidLink, setInvalidLink] = useState(false);
@@ -418,6 +424,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         rechargesUsed: 0,
         unlimitedAdaptations: false,
         rechargeRequested: false,
+        countedInStats: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -622,8 +629,10 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   Ce CV sera automatiquement rattaché à votre espace personnel (téléchargements,
                   adaptations aux offres, suivi des paiements), tout en conservant ce lien privé actif.
                 </p>
-                {inviteError && (
-                  <p className="text-xs font-medium text-rose-300 pt-1">{inviteError}</p>
+                {(inviteError || authRedirectError) && (
+                  <p className="text-xs font-medium text-rose-300 pt-1">
+                    {inviteError || authRedirectError}
+                  </p>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1665,6 +1674,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     cvRef={{ kind: 'privateLink', id: normalizedToken }}
                     quota={quotaView}
                     adaptationSettings={adaptationSettings}
+                    interviewSettings={interviewSettings}
                     commerce={commerce}
                     user={user}
                     onRequireAuth={() => onOpenAccount('login')}

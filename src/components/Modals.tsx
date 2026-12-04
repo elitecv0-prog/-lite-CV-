@@ -25,7 +25,8 @@ import {
 import { APP_VERSION } from '../lib/appVersion';
 import { fileToBase64 } from '../lib/exportCv';
 import { getOfferPriceDisplay } from '../lib/pricing';
-import { CommerceSettings, CvData, HomeSettings, OfferItem, UserCvDoc } from '../types/cv';
+import { isPrivateLinkInvalidOrExpired } from '../lib/privateLinks';
+import { CommerceSettings, CvData, HomeSettings, OfferItem, PrivateLinkDoc, UserCvDoc } from '../types/cv';
 import { ImportVerificationPanel } from './ImportVerificationPanel';
 
 /* -------------------- PRICING MODAL -------------------- */
@@ -778,21 +779,27 @@ export const AccountModal: React.FC<{
   open: boolean;
   user: User | null;
   savedCvs: UserCvDoc[];
+  ownedPrivateLinks?: PrivateLinkDoc[];
   initialMode?: 'login' | 'register';
   initialAuthError?: string;
+  autoCloseOnAuth?: boolean;
   onClose: () => void;
   onOpenClientSpace?: () => void;
   onOpenSavedCv: (doc: UserCvDoc) => void;
+  onOpenPrivateLink?: (token: string) => void;
   onDeleteSavedCv: (id: string) => void;
 }> = ({
   open,
   user,
   savedCvs,
+  ownedPrivateLinks = [],
   initialMode = 'login',
   initialAuthError = '',
+  autoCloseOnAuth = false,
   onClose,
   onOpenClientSpace,
   onOpenSavedCv,
+  onOpenPrivateLink,
   onDeleteSavedCv,
 }) => {
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode);
@@ -801,6 +808,7 @@ export const AccountModal: React.FC<{
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
+  const prevUserRef = React.useRef<User | null>(user);
 
   React.useEffect(() => {
     if (open) {
@@ -810,7 +818,18 @@ export const AccountModal: React.FC<{
     }
   }, [open, initialMode]);
 
+  React.useEffect(() => {
+    const prevUser = prevUserRef.current;
+    prevUserRef.current = user;
+    if (open && autoCloseOnAuth && !prevUser && user) {
+      onClose();
+    }
+  }, [open, autoCloseOnAuth, user, onClose]);
+
   if (!open) return null;
+
+  const activePrivateLinks = ownedPrivateLinks.filter((l) => !isPrivateLinkInvalidOrExpired(l));
+  const totalAccountCvs = savedCvs.length + activePrivateLinks.length;
 
   const displayedError = error || initialAuthError;
 
@@ -883,14 +902,34 @@ export const AccountModal: React.FC<{
           <div className="mt-4 space-y-4">
             <div className="space-y-2">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-                Mes CV enregistrés ({savedCvs.length})
+                Mes CV ({totalAccountCvs})
               </h3>
-              {savedCvs.length === 0 ? (
+              {totalAccountCvs === 0 ? (
                 <p className="text-xs text-[#64748B] py-4 text-center rounded-xl border border-dashed border-slate-200">
                   Aucun CV enregistré pour le moment.
                 </p>
               ) : (
                 <div className="space-y-2">
+                  {activePrivateLinks.map((linkDoc) => (
+                    <button
+                      key={`pl:${linkDoc.token}`}
+                      type="button"
+                      onClick={() => {
+                        onOpenPrivateLink?.(linkDoc.token);
+                        onClose();
+                      }}
+                      className="w-full text-left flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-3 hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 transition-all duration-200"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#0F172A] truncate">{linkDoc.title}</p>
+                        <p className="text-xs text-[#64748B]">
+                          {linkDoc.status === 'unlocked'
+                            ? 'Lien privé · Débloqué (PDF & Word)'
+                            : 'Lien privé · En attente de paiement'}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
                   {savedCvs.map((cvDoc) => (
                     <div
                       key={cvDoc.id}

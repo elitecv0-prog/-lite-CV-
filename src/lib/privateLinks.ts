@@ -23,8 +23,12 @@ export function parseTimestampMs(val: unknown): number | null {
   return null;
 }
 
+export function sanitizePrivateToken(raw: string): string {
+  return (raw || '').trim().replace(/^\/+/, '').replace(/[/.,;)]+$/, '');
+}
+
 export function isValidPrivateTokenFormat(token: string): boolean {
-  return /^[a-zA-Z0-9_-]{12,128}$/.test(token.trim());
+  return /^[a-zA-Z0-9_-]{8,128}$/.test(sanitizePrivateToken(token));
 }
 
 export function isPrivateLinkExpired(link: Pick<PrivateLinkDoc, 'expiresAt'>): boolean {

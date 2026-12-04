@@ -68,13 +68,18 @@ function isRetryableAiError(err: unknown): boolean {
   );
 }
 
+const INTERVIEW_PREP_BUSY_MESSAGE =
+  "Le service de préparation à l'entretien est très sollicité en ce moment. Réessayez dans un instant.";
+const INTERVIEW_FEEDBACK_BUSY_MESSAGE =
+  "Le service d'évaluation est très sollicité en ce moment. Réessayez dans un instant ; votre réponse reste conservée et aucun crédit n'a été utilisé.";
+
 interface ParsedCvAiPayload {
   readable?: boolean;
   unreadableReason?: string | null;
   cvData?: Partial<CvData>;
 }
 
-async function runCvExtractionWithRetryAndFallback(params: {
+async function runAiJsonWithRetryAndFallback<T extends object>(params: {
   ai: GoogleGenAI;
   contents:
     | string
@@ -82,10 +87,20 @@ async function runCvExtractionWithRetryAndFallback(params: {
   systemInstruction: string;
   schema: Record<string, unknown>;
   sourceLabel: string;
-}): Promise<ParsedCvAiPayload> {
-  const { ai, contents, systemInstruction, schema, sourceLabel } = params;
+  timeoutMs?: number;
+  logTag?: string;
+}): Promise<T> {
+  const {
+    ai,
+    contents,
+    systemInstruction,
+    schema,
+    sourceLabel,
+    timeoutMs = CV_IMPORT_CALL_TIMEOUT_MS,
+    logTag = '[ai]',
+  } = params;
 
-  const callModelOnce = async (modelName: string): Promise<ParsedCvAiPayload> => {
+  const callModelOnce = async (modelName: string): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const response = await Promise.race([
@@ -102,8 +117,8 @@ async function runCvExtractionWithRetryAndFallback(params: {
         }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            reject(new Error(`AI_TIMEOUT after ${CV_IMPORT_CALL_TIMEOUT_MS}ms (${modelName})`));
-          }, CV_IMPORT_CALL_TIMEOUT_MS);
+            reject(new Error(`AI_TIMEOUT after ${timeoutMs}ms (${modelName})`));
+          }, timeoutMs);
         }),
       ]);
 
@@ -112,9 +127,9 @@ async function runCvExtractionWithRetryAndFallback(params: {
         throw new Error(`EMPTY_AI_RESPONSE (${modelName})`);
       }
 
-      let parsed: ParsedCvAiPayload;
+      let parsed: T;
       try {
-        parsed = JSON.parse(rawText) as ParsedCvAiPayload;
+        parsed = JSON.parse(rawText) as T;
       } catch {
         throw new Error(`INVALID_AI_JSON (${modelName})`);
       }
@@ -137,7 +152,7 @@ async function runCvExtractionWithRetryAndFallback(params: {
     } catch (err) {
       lastError = err;
       const status = extractAiErrorStatus(err);
-      console.error('[parse-cv] Échec appel IA (modèle principal):', {
+      console.error(`${logTag} Échec appel IA (modèle principal):`, {
         source: sourceLabel,
         model: MODEL_NAME,
         attempt: attempt + 1,
@@ -156,7 +171,7 @@ async function runCvExtractionWithRetryAndFallback(params: {
   }
 
   // 2. Automatic fallback to secondary model + retry if transient error
-  console.warn('[parse-cv] Bascule automatique vers le modèle de secours:', {
+  console.warn(`${logTag} Bascule automatique vers le modèle de secours:`, {
     source: sourceLabel,
     primaryModel: MODEL_NAME,
     fallbackModel: FALLBACK_MODEL_NAME,
@@ -169,7 +184,7 @@ async function runCvExtractionWithRetryAndFallback(params: {
     } catch (err) {
       lastError = err;
       const status = extractAiErrorStatus(err);
-      console.error('[parse-cv] Échec appel IA (modèle de secours):', {
+      console.error(`${logTag} Échec appel IA (modèle de secours):`, {
         source: sourceLabel,
         model: FALLBACK_MODEL_NAME,
         attempt: fbAttempt + 1,
@@ -186,7 +201,22 @@ async function runCvExtractionWithRetryAndFallback(params: {
     }
   }
 
-  throw lastError instanceof Error ? lastError : new Error('AI extraction failed after retries');
+  throw lastError instanceof Error ? lastError : new Error('AI generation failed after retries');
+}
+
+async function runCvExtractionWithRetryAndFallback(params: {
+  ai: GoogleGenAI;
+  contents:
+    | string
+    | { parts: ({ inlineData: { mimeType: string; data: string } } | { text: string })[] };
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+  sourceLabel: string;
+}): Promise<ParsedCvAiPayload> {
+  return runAiJsonWithRetryAndFallback<ParsedCvAiPayload>({
+    ...params,
+    logTag: '[parse-cv]',
+  });
 }
 
 interface FirebaseRestConfig {
@@ -1276,7 +1306,7 @@ async function startServer() {
       const targetId = cvRef.id.trim();
       const collectionName = targetKind === 'privateLink' ? 'privateLinks' : 'userCvs';
 
-      if (targetKind === 'privateLink' && !/^[a-zA-Z0-9_-]{12,128}$/.test(targetId)) {
+      if (targetKind === 'privateLink' && !/^[a-zA-Z0-9_-]{8,128}$/.test(targetId)) {
         res.status(400).json({ error: 'Jeton de lien privé invalide.' });
         return;
       }
@@ -1824,89 +1854,468 @@ async function startServer() {
         cvData?: Record<string, unknown>;
         jobOffer?: string;
       };
-      if (!cvData || !jobOffer || jobOffer.trim().length < 15) {
-        res.status(400).json({ error: 'Veuillez coller une offre d’emploi pour préparer l’entretien.' });
+      if (!cvData) {
+        res.status(400).json({ error: 'Données du CV manquantes pour préparer l’entretien.' });
         return;
       }
 
+      const effectiveOfferText =
+        typeof jobOffer === 'string' && jobOffer.trim().length > 0
+          ? jobOffer.trim()
+          : `Entretien général basé sur le profil du candidat (${String(
+              cvData.headline || cvData.fullName || 'poste ciblé'
+            )})`;
+
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `CV du candidat:\n${JSON.stringify(cvData)}\n\nOffre d'emploi:\n${jobOffer.slice(0, 10000)}`,
-        config: {
-          systemInstruction:
-            "Tu es un recruteur senior. Génère 6 questions probables d'entretien basées sur l'offre d'emploi et le CV du candidat, un exemple de réponse solide ancré dans son vrai parcours, et un conseil tactique pour chaque question. Réponds en français au format JSON.",
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              questions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    category: { type: Type.STRING },
-                    question: { type: Type.STRING },
-                    sampleAnswer: { type: Type.STRING },
-                    tip: { type: Type.STRING },
-                  },
+      const rawResult = await runAiJsonWithRetryAndFallback<{
+        pitch60s?: string;
+        questions?: {
+          id?: string;
+          category?: string;
+          question?: string;
+          whyAsked?: string;
+          answerStructure?: string;
+          isBehavioral?: boolean;
+          sampleAnswer?: string;
+          tip?: string;
+        }[];
+        questionsForRecruiter?: string[];
+        practicalTips?: {
+          preparation?: string[];
+          punctuality?: string[];
+          attire?: string[];
+          attitude?: string[];
+        };
+      }>({
+        ai,
+        contents: `CV réel du candidat (JSON):\n${JSON.stringify(cvData).slice(0, 20000)}\n\nOffre d'emploi ciblée:\n${effectiveOfferText.slice(0, 12000)}`,
+        systemInstruction: [
+          'Tu es un coach carrière et recruteur senior francophone. Prépare une fiche complète de préparation à l’entretien d’embauche, entièrement en français.',
+          'RÈGLES STRICTES D’HONNÊTETÉ :',
+          '- Appuie-toi UNIQUEMENT sur les faits, postes, entreprises, formations, compétences, projets et chiffres présents dans le CV réel du candidat.',
+          '- N’invente JAMAIS une expérience, un chiffre, un résultat chiffré, un diplôme, une certification ou une entreprise absente du CV.',
+          '- Dans « sampleAnswer » (exemple de réponse), chaque fois qu’une information manque dans le CV pour illustrer un point (exemple concret, résultat chiffré, situation vécue, prétention salariale), écris littéralement « Complétez avec votre propre expérience » à cet endroit plutôt que d’inventer.',
+          '- Ne promets jamais d’embauche ni ne garantis la réussite de l’entretien.',
+          'CONTENU EXACT ATTENDU :',
+          '1. « pitch60s » : une présentation orale fluide de 60 secondes (environ 130 à 160 mots) basée uniquement sur le vrai parcours du CV.',
+          '2. « questions » : exactement 10 questions probables couvrant impérativement ce mélange : Présentation (« Parlez-moi de vous »), Motivation pour le poste/l’entreprise, Questions techniques liées à l’offre, Questions comportementales, Mises en situation, Points faibles ou transitions/trous du CV, et Prétentions salariales.',
+          '   Pour CHAQUE question :',
+          '   - id (« q_1 » à « q_10 »)',
+          '   - category (ex: « Présentation », « Motivation », « Technique », « Comportementale », « Mise en situation », « Points faibles / Parcours », « Prétentions salariales »)',
+          '   - question (claire et réaliste)',
+          '   - whyAsked (pourquoi le recruteur pose cette question)',
+          '   - answerStructure (structure recommandée d’une bonne réponse ; utilise explicitement la méthode STAR — Situation, Tâche, Action, Résultat — pour les questions comportementales et les mises en situation)',
+          '   - isBehavioral (true pour comportementale ou mise en situation, sinon false)',
+          '   - sampleAnswer (exemple rédigé uniquement avec le vrai CV + « Complétez avec votre propre expérience » dès qu’un détail manque)',
+          '   - tip (conseil court et concret)',
+          '3. « questionsForRecruiter » : exactement 5 questions pertinentes à poser au recruteur en fin d’entretien.',
+          '4. « practicalTips » : 4 listes courtes (2 à 3 conseils chacune) pour : preparation, punctuality, attire (tenue), attitude.',
+          'Réponds uniquement en JSON strict selon le schéma.',
+        ].join('\n'),
+        schema: {
+          type: Type.OBJECT,
+          properties: {
+            pitch60s: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  category: { type: Type.STRING },
+                  question: { type: Type.STRING },
+                  whyAsked: { type: Type.STRING },
+                  answerStructure: { type: Type.STRING },
+                  isBehavioral: { type: Type.BOOLEAN },
+                  sampleAnswer: { type: Type.STRING },
+                  tip: { type: Type.STRING },
                 },
+                required: [
+                  'id',
+                  'category',
+                  'question',
+                  'whyAsked',
+                  'answerStructure',
+                  'isBehavioral',
+                  'sampleAnswer',
+                  'tip',
+                ],
               },
             },
+            questionsForRecruiter: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            practicalTips: {
+              type: Type.OBJECT,
+              properties: {
+                preparation: { type: Type.ARRAY, items: { type: Type.STRING } },
+                punctuality: { type: Type.ARRAY, items: { type: Type.STRING } },
+                attire: { type: Type.ARRAY, items: { type: Type.STRING } },
+                attitude: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: ['preparation', 'punctuality', 'attire', 'attitude'],
+            },
           },
+          required: ['pitch60s', 'questions', 'questionsForRecruiter', 'practicalTips'],
         },
+        sourceLabel: String(cvData.headline || cvData.fullName || 'interview-prep'),
+        timeoutMs: 40000,
+        logTag: '[interview-prep]',
       });
 
-      const result = JSON.parse((response.text || '{}').trim());
-      res.json(result);
+      const normalizedQuestions = Array.isArray(rawResult.questions)
+        ? rawResult.questions
+            .slice(0, 12)
+            .map((q, idx) => ({
+              id: `q_${idx + 1}`,
+              category: cleanNullableString(q?.category) || 'Entretien',
+              question: cleanNullableString(q?.question),
+              whyAsked:
+                cleanNullableString(q?.whyAsked) ||
+                'Vérifier la cohérence entre votre parcours et les exigences du poste.',
+              answerStructure:
+                cleanNullableString(q?.answerStructure) ||
+                (q?.isBehavioral
+                  ? 'Méthode STAR : Situation, Tâche, Action, Résultat.'
+                  : 'Réponse structurée : idée principale, preuve tirée de votre parcours, lien avec le poste.'),
+              isBehavioral: Boolean(q?.isBehavioral),
+              sampleAnswer:
+                cleanNullableString(q?.sampleAnswer) ||
+                'Complétez avec votre propre expérience en vous appuyant sur votre parcours réel.',
+              tip:
+                cleanNullableString(q?.tip) ||
+                'Restez concis, concret et fidèle à votre expérience réelle.',
+            }))
+            .filter((q) => q.question.length > 0)
+        : [];
+
+      if (normalizedQuestions.length === 0) {
+        throw new Error('EMPTY_AI_RESPONSE (aucune question générée)');
+      }
+
+      const recruiterQuestions = cleanStringArray(rawResult.questionsForRecruiter).slice(0, 6);
+      const tips = rawResult.practicalTips || {};
+      const practicalTips = {
+        preparation: cleanStringArray(tips.preparation).slice(0, 4),
+        punctuality: cleanStringArray(tips.punctuality).slice(0, 4),
+        attire: cleanStringArray(tips.attire).slice(0, 4),
+        attitude: cleanStringArray(tips.attitude).slice(0, 4),
+      };
+
+      res.json({
+        pitch60s: cleanNullableString(rawResult.pitch60s),
+        questions: normalizedQuestions,
+        questionsForRecruiter: recruiterQuestions,
+        practicalTips,
+      });
     } catch (error) {
-      console.error('Erreur interview-prep:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Erreur lors de la préparation d’entretien.',
+      console.error('[interview-prep] Échec définitif de la préparation:', error);
+      res.status(503).json({
+        errorCode: 'INTERVIEW_AI_BUSY',
+        error: INTERVIEW_PREP_BUSY_MESSAGE,
       });
     }
   });
 
   app.post('/api/ai/interview-feedback', async (req: Request, res: Response) => {
     try {
-      const { cvData, jobOffer, question, userAnswer } = req.body as {
+      const authHeader = req.headers.authorization || '';
+      const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!idToken) {
+        res.status(401).json({
+          error: 'Connectez-vous à votre espace client pour évaluer votre réponse et suivre vos essais.',
+        });
+        return;
+      }
+
+      const adminApp = getFirebaseAdminApp();
+      if (!adminApp) {
+        res.status(503).json({
+          errorCode: 'INTERVIEW_AI_BUSY',
+          error: INTERVIEW_FEEDBACK_BUSY_MESSAGE,
+        });
+        return;
+      }
+
+      let callerUid = '';
+      try {
+        const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+        callerUid = decoded.uid;
+      } catch {
+        res.status(401).json({
+          error: 'Votre session a expiré. Reconnectez-vous puis réessayez.',
+        });
+        return;
+      }
+
+      const { sessionId, questionId, cvData, jobOffer, question, userAnswer } = req.body as {
+        sessionId?: string;
+        questionId?: string;
         cvData?: Record<string, unknown>;
         jobOffer?: string;
         question?: string;
         userAnswer?: string;
       };
-      if (!question || !userAnswer || userAnswer.trim().length < 5) {
-        res.status(400).json({ error: 'Veuillez saisir votre réponse avant de demander un retour.' });
+
+      const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+      const cleanQuestionId =
+        typeof questionId === 'string' && questionId.trim()
+          ? questionId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+          : 'q_1';
+      const cleanQuestion = typeof question === 'string' ? question.trim() : '';
+      const cleanUserAnswer = typeof userAnswer === 'string' ? userAnswer.trim() : '';
+
+      if (!cleanSessionId || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanSessionId)) {
+        res.status(400).json({
+          error: 'Enregistrez d’abord cette préparation dans « Mon espace » avant de lancer une évaluation.',
+        });
+        return;
+      }
+
+      if (!cleanQuestion || cleanUserAnswer.length < 5) {
+        res.status(400).json({
+          error: 'Saisissez ou dictez votre réponse (quelques mots minimum) avant de demander une évaluation.',
+        });
+        return;
+      }
+
+      // Read authoritative interview quota settings (default 5 included evaluations)
+      let defaultIncluded = 5;
+      try {
+        const settingsSnap = await firestoreGetDoc('settings/interview');
+        if (
+          settingsSnap.exists &&
+          settingsSnap.data &&
+          typeof settingsSnap.data.includedEvaluations === 'number'
+        ) {
+          defaultIncluded = Math.max(0, Math.round(settingsSnap.data.includedEvaluations));
+        }
+      } catch {
+        // Fallback to default 5 if settings/interview doesn't exist yet
+      }
+
+      const loadSessionDoc = async () => {
+        const snap = await firestoreGetDoc(
+          `users/${encodeURIComponent(callerUid)}/interviewSessions/${encodeURIComponent(cleanSessionId)}`,
+          idToken
+        );
+        if (!snap.exists || !snap.data) {
+          return { notFound: true as const };
+        }
+        if (String(snap.data.userId || '') !== callerUid) {
+          return { forbidden: true as const };
+        }
+        const unlimited = snap.data.unlimitedEvaluations === true;
+        const remaining =
+          typeof snap.data.evaluationsRemaining === 'number'
+            ? snap.data.evaluationsRemaining
+            : defaultIncluded;
+        const used =
+          typeof snap.data.evaluationsUsed === 'number' ? snap.data.evaluationsUsed : 0;
+        const existingEvaluations =
+          snap.data.evaluations && typeof snap.data.evaluations === 'object'
+            ? (snap.data.evaluations as Record<string, unknown>)
+            : {};
+        return {
+          notFound: false as const,
+          forbidden: false as const,
+          updateTime: snap.updateTime,
+          unlimited,
+          remaining,
+          used,
+          existingEvaluations,
+        };
+      };
+
+      const initialSession = await loadSessionDoc();
+      if (initialSession.notFound) {
+        res.status(404).json({ error: 'Session de préparation introuvable dans votre espace.' });
+        return;
+      }
+      if (initialSession.forbidden) {
+        res.status(403).json({ error: 'Accès refusé à cette session de préparation.' });
+        return;
+      }
+
+      if (!initialSession.unlimited && initialSession.remaining < 1) {
+        res.status(403).json({
+          error: 'Vos évaluations incluses sont utilisées. Rechargez pour continuer.',
+          quotaExhausted: true,
+          evaluationsRemaining: 0,
+        });
         return;
       }
 
       const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `CV:\n${JSON.stringify(cvData || {})}\n\nOffre:\n${(jobOffer || '').slice(0, 5000)}\n\nQuestion posée: ${question}\nRéponse du candidat: ${userAnswer}`,
-        config: {
-          systemInstruction:
-            "Évalue la réponse d'entraînement à l'entretien du candidat. Donne une note sur 10, un retour constructif précis, une version améliorée de sa réponse utilisant ses vraies expériences, et un conseil clé. Réponds en français en JSON.",
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              score: { type: Type.INTEGER },
-              feedback: { type: Type.STRING },
-              improvedAnswer: { type: Type.STRING },
-              keyTip: { type: Type.STRING },
-            },
+      const rawEval = await runAiJsonWithRetryAndFallback<{
+        score?: number;
+        feedback?: string;
+        strengths?: string[];
+        improvements?: string[];
+        improvedAnswer?: string;
+        keyTip?: string;
+      }>({
+        ai,
+        contents: `CV réel (contexte):\n${JSON.stringify(cvData || {}).slice(0, 8000)}\n\nOffre ciblée:\n${(jobOffer || '').slice(0, 5000)}\n\nQuestion d'entretien:\n${cleanQuestion}\n\nRéponse du candidat:\n${cleanUserAnswer.slice(0, 6000)}`,
+        systemInstruction: [
+          'Tu es un coach d’entretien francophone bienveillant, précis et rigoureux.',
+          'Évalue la réponse rédigée ou dictée par le candidat et retourne en français :',
+          '- « score » : note entière réaliste de 0 à 10.',
+          '- « feedback » : explication courte et claire de la note (2 à 3 phrases).',
+          '- « strengths » : 2 à 4 points forts précis présents dans sa réponse.',
+          '- « improvements » : 2 à 4 points concrets à améliorer (clarté, structure STAR, précision).',
+          '- « improvedAnswer » : une version améliorée, fluide et professionnelle de SA réponse.',
+          '- « keyTip » : un conseil clé à retenir pour le jour J.',
+          'RÈGLES ABSOLUES :',
+          '- Construis « improvedAnswer » STRICTEMENT à partir de ce que le candidat a écrit dans sa réponse (et éventuellement des éléments déjà avérés dans son CV s’il y fait référence).',
+          '- N’invente JAMAIS aucune nouvelle expérience, aucun chiffre, aucun résultat chiffré, aucun diplôme ni aucune entreprise que le candidat n’a pas mentionnés.',
+          '- Ne promets jamais d’embauche ni de réussite garantie.',
+          'Réponds uniquement en JSON strict.',
+        ].join('\n'),
+        schema: {
+          type: Type.OBJECT,
+          properties: {
+            score: { type: Type.INTEGER },
+            feedback: { type: Type.STRING },
+            strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+            improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
+            improvedAnswer: { type: Type.STRING },
+            keyTip: { type: Type.STRING },
           },
+          required: ['score', 'feedback', 'strengths', 'improvements', 'improvedAnswer', 'keyTip'],
         },
+        sourceLabel: `eval-${cleanSessionId}-${cleanQuestionId}`,
+        timeoutMs: 25000,
+        logTag: '[interview-feedback]',
       });
 
-      const result = JSON.parse((response.text || '{}').trim());
-      res.json(result);
+      const normalizedScore =
+        typeof rawEval.score === 'number' && Number.isFinite(rawEval.score)
+          ? Math.max(0, Math.min(10, Math.round(rawEval.score)))
+          : 6;
+      const evaluationEntry = {
+        questionId: cleanQuestionId,
+        question: cleanQuestion.slice(0, 400),
+        userAnswer: cleanUserAnswer.slice(0, 6000),
+        score: normalizedScore,
+        feedback:
+          cleanNullableString(rawEval.feedback) ||
+          'Réponse pertinente ; vous pouvez la structurer davantage autour d’un exemple concret.',
+        strengths: cleanStringArray(rawEval.strengths).slice(0, 5),
+        improvements: cleanStringArray(rawEval.improvements).slice(0, 5),
+        improvedAnswer: cleanNullableString(rawEval.improvedAnswer) || cleanUserAnswer,
+        keyTip:
+          cleanNullableString(rawEval.keyTip) ||
+          'Illustrez toujours votre propos par une situation réelle tirée de votre parcours.',
+        evaluatedAt: new Date().toISOString(),
+      };
+
+      const cfg = getFirebaseRestConfig();
+      if (!cfg) {
+        res.status(503).json({
+          errorCode: 'INTERVIEW_AI_BUSY',
+          error: INTERVIEW_FEEDBACK_BUSY_MESSAGE,
+        });
+        return;
+      }
+
+      const docName = `projects/${cfg.projectId}/databases/${cfg.databaseId}/documents/users/${callerUid}/interviewSessions/${cleanSessionId}`;
+
+      const commitEvaluation = async (snapshot: {
+        updateTime?: string;
+        unlimited: boolean;
+        remaining: number;
+        used: number;
+        existingEvaluations: Record<string, unknown>;
+      }) => {
+        const mergedEvaluations = {
+          ...snapshot.existingEvaluations,
+          [cleanQuestionId]: evaluationEntry,
+        };
+        const nextUsed = snapshot.used + 1;
+        const fields: Record<string, unknown> = {
+          evaluations: encodeFirestoreValue(mergedEvaluations),
+          evaluationsUsed: encodeFirestoreValue(nextUsed),
+        };
+        const fieldPaths = ['evaluations', 'evaluationsUsed'];
+        let nextRemaining = snapshot.remaining;
+
+        if (!snapshot.unlimited) {
+          nextRemaining = Math.max(0, snapshot.remaining - 1);
+          fields.evaluationsRemaining = encodeFirestoreValue(nextRemaining);
+          fieldPaths.push('evaluationsRemaining');
+        }
+
+        const writes = [
+          {
+            update: {
+              name: docName,
+              fields,
+            },
+            updateMask: {
+              fieldPaths,
+            },
+            ...(snapshot.updateTime
+              ? { currentDocument: { updateTime: snapshot.updateTime } }
+              : {}),
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ];
+
+        const commitRes = await firestoreCommitWrites(writes, idToken);
+        return { commitRes, nextRemaining, nextUsed, mergedEvaluations };
+      };
+
+      let committed = await commitEvaluation(initialSession);
+      if (!committed.commitRes.ok && (committed.commitRes.status === 409 || committed.commitRes.status === 412)) {
+        const fresh = await loadSessionDoc();
+        if (!fresh.notFound && !fresh.forbidden) {
+          if (!fresh.unlimited && fresh.remaining < 1) {
+            res.status(403).json({
+              error: 'Vos évaluations incluses sont utilisées. Rechargez pour continuer.',
+              quotaExhausted: true,
+              evaluationsRemaining: 0,
+            });
+            return;
+          }
+          committed = await commitEvaluation(fresh);
+        }
+      }
+
+      if (!committed.commitRes.ok) {
+        console.error(
+          '[interview-feedback] Échec validation quota Firestore:',
+          committed.commitRes.status,
+          committed.commitRes.errorText
+        );
+        if (committed.commitRes.status === 403) {
+          res.status(403).json({
+            error: 'Vos évaluations incluses sont utilisées. Rechargez pour continuer.',
+            quotaExhausted: true,
+            evaluationsRemaining: 0,
+          });
+          return;
+        }
+        res.status(503).json({
+          errorCode: 'INTERVIEW_AI_BUSY',
+          error: INTERVIEW_FEEDBACK_BUSY_MESSAGE,
+        });
+        return;
+      }
+
+      res.json({
+        ...evaluationEntry,
+        evaluationsRemaining: committed.nextRemaining,
+        evaluationsUsed: committed.nextUsed,
+        unlimitedEvaluations: initialSession.unlimited,
+        evaluations: committed.mergedEvaluations,
+      });
     } catch (error) {
-      console.error('Erreur interview-feedback:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Erreur lors de l’évaluation de la réponse.',
+      console.error('[interview-feedback] Échec définitif de l’évaluation:', error);
+      res.status(503).json({
+        errorCode: 'INTERVIEW_AI_BUSY',
+        error: INTERVIEW_FEEDBACK_BUSY_MESSAGE,
       });
     }
   });

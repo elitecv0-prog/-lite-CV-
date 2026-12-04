@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Award,
   Check,
@@ -15,15 +16,20 @@ import {
   MessageCircle,
   MessageSquare,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
-import { ACCENT_PALETTE } from '../data/templates';
+import { ACCENT_PALETTE, DEFAULT_INTERVIEW_SETTINGS } from '../data/templates';
 import { layoutToDocxMeta } from '../lib/cvDensity';
 import { downloadCvAsPdf, downloadCvAsWord, sanitizeCvForFirestore } from '../lib/exportCv';
+import {
+  generateInterviewPrepFromServer,
+  persistInterviewSession,
+} from '../lib/interviewSessions';
 import {
   LANGUAGE_LEVEL_OPTIONS,
   LANGUAGE_SUGGESTIONS,
@@ -40,13 +46,14 @@ import {
   CvData,
   CvFontFamily,
   CvTemplate,
-  InterviewFeedback,
-  InterviewQuestion,
+  InterviewSessionDoc,
+  InterviewSettings,
   JobAdaptationProposal,
   OfferItem,
   UserCvDoc,
 } from '../types/cv';
 import { CvRenderer } from './CvRenderer';
+import { InterviewCoachPanel, InterviewPrepDraft } from './InterviewCoachPanel';
 import { JobAdaptationPanel } from './JobAdaptationPanel';
 import { PhotoCropModal, getTemplatePhotoShape } from './PhotoCropModal';
 
@@ -59,6 +66,7 @@ interface CvWorkspaceProps {
   offers: OfferItem[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  interviewSettings?: InterviewSettings;
   whatsappCommunityUrl?: string;
   activeSavedCvDoc?: UserCvDoc | null;
   user: User | null;
@@ -88,7 +96,7 @@ interface CvWorkspaceProps {
     jobOfferText: string;
     proposal: JobAdaptationProposal;
     appliedChangesCount: number;
-  }) => Promise<void>;
+  }) => Promise<string | void>;
 }
 
 const STEP_TITLES = [
@@ -120,6 +128,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   offers,
   commerce,
   adaptationSettings,
+  interviewSettings = DEFAULT_INTERVIEW_SETTINGS,
   whatsappCommunityUrl = '',
   activeSavedCvDoc = null,
   user,
@@ -173,10 +182,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
   const [atsReport, setAtsReport] = useState<AtsReport | null>(null);
-  const [questions, setQuestions] = useState<InterviewQuestion[]>([]);
-  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
-  const [practiceAnswer, setPracticeAnswer] = useState('');
-  const [practiceFeedback, setPracticeFeedback] = useState<Record<string, InterviewFeedback>>({});
+  const [interviewSession, setInterviewSession] = useState<InterviewSessionDoc | null>(null);
+  const [interviewDraft, setInterviewDraft] = useState<InterviewPrepDraft | null>(null);
 
   const previewRef = useRef<HTMLDivElement | null>(null);
   const paymentBoxRef = useRef<HTMLDivElement | null>(null);
@@ -411,50 +418,52 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   };
 
   const handleGenerateInterview = async () => {
-    if (jobOffer.trim().length < 15) {
-      setAiError('Collez d’abord une offre d’emploi ci-dessus pour générer les questions.');
-      return;
-    }
+    const trimmedOffer = jobOffer.trim();
+    const fallbackTitle = cv.headline || (cv.fullName ? `CV — ${cv.fullName}` : 'Poste ciblé');
     setAiError('');
     setAiLoading(true);
     try {
-      const res = await fetch('/api/ai/interview-prep', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cvData: cv, jobOffer }),
+      const effectiveOfferText =
+        trimmedOffer.length > 0
+          ? trimmedOffer
+          : `Entretien général basé sur le profil du candidat : ${fallbackTitle}`;
+      const generated = await generateInterviewPrepFromServer({
+        cvData: cv,
+        jobOffer: effectiveOfferText,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Génération impossible');
-      const list: InterviewQuestion[] = Array.isArray(json.questions) ? json.questions : [];
-      setQuestions(list);
-      if (list[0]) setSelectedQuestionId(list[0].id || '0');
+      const firstLine = trimmedOffer.split('\n').map((s) => s.trim()).find(Boolean) || '';
+      const derivedJobTitle =
+        firstLine.length >= 3 ? firstLine.slice(0, 110) : fallbackTitle;
+      const cvTitle = cv.fullName ? `CV — ${cv.fullName}` : 'Mon CV Elite';
+      const nextDraft: InterviewPrepDraft = {
+        cvKind: currentCvId ? 'userCv' : undefined,
+        cvId: currentCvId || undefined,
+        cvTitle,
+        jobTitle: derivedJobTitle,
+        jobOfferText: effectiveOfferText,
+        pitch60s: generated.pitch60s,
+        questions: generated.questions,
+        questionsForRecruiter: generated.questionsForRecruiter,
+        practicalTips: generated.practicalTips,
+      };
+      if (user) {
+        const saved = await persistInterviewSession({
+          user,
+          interviewSettings,
+          ...nextDraft,
+        });
+        setInterviewSession(saved);
+        setInterviewDraft(null);
+      } else {
+        setInterviewSession(null);
+        setInterviewDraft(nextDraft);
+      }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erreur préparation entretien.');
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
-  const handleSubmitPractice = async (q: InterviewQuestion, idxKey: string) => {
-    if (practiceAnswer.trim().length < 5) return;
-    setAiError('');
-    setAiLoading(true);
-    try {
-      const res = await fetch('/api/ai/interview-feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cvData: cv,
-          jobOffer,
-          question: q.question,
-          userAnswer: practiceAnswer,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Évaluation impossible');
-      setPracticeFeedback((prev) => ({ ...prev, [idxKey]: json }));
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erreur évaluation.');
+      setAiError(
+        err instanceof Error
+          ? err.message
+          : "Le service de préparation à l'entretien est très sollicité en ce moment. Réessayez dans un instant."
+      );
     } finally {
       setAiLoading(false);
     }
@@ -1887,9 +1896,23 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         )}
 
                         {aiError && aiTab !== 'adapt' && (
-                          <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
-                            {aiError}
-                          </p>
+                          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-start gap-2 min-w-0 flex-1">
+                              <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                              <p className="text-xs font-medium text-rose-800">{aiError}</p>
+                            </div>
+                            {aiTab === 'interview' && (
+                              <button
+                                type="button"
+                                disabled={aiLoading}
+                                onClick={() => void handleGenerateInterview()}
+                                className="inline-flex items-center gap-1 rounded-lg bg-rose-700 hover:bg-rose-800 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Réessayer
+                              </button>
+                            )}
+                          </div>
                         )}
 
                         {aiTab === 'adapt' && (
@@ -1913,6 +1936,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 rechargeRequested: Boolean(activeSavedCvDoc?.rechargeRequested),
                               }}
                               adaptationSettings={adaptationSettings}
+                              interviewSettings={interviewSettings}
                               commerce={commerce}
                               user={user}
                               onRequireAuth={onOpenAccount}
@@ -2040,10 +2064,10 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         )}
 
                         {aiTab === 'interview' && (
-                          <div className="space-y-3">
+                          <div className="space-y-4">
                             <button
                               type="button"
-                              onClick={handleGenerateInterview}
+                              onClick={() => void handleGenerateInterview()}
                               disabled={aiLoading}
                               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
                             >
@@ -2052,82 +2076,36 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               ) : (
                                 <MessageSquare className="w-4 h-4" />
                               )}
-                              Préparer l’entretien (questions + exemples)
+                              Préparer l’entretien
                             </button>
 
-                            {questions.length > 0 && (
-                              <div className="space-y-2.5">
-                                {questions.map((q, idx) => {
-                                  const key = q.id || String(idx);
-                                  const isOpen = selectedQuestionId === key;
-                                  const fb = practiceFeedback[key];
-                                  return (
-                                    <div
-                                      key={key}
-                                      className="rounded-xl border border-slate-200 p-3 space-y-2"
-                                    >
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedQuestionId(isOpen ? null : key);
-                                          setPracticeAnswer('');
-                                        }}
-                                        className="w-full text-left"
-                                      >
-                                        <span className="text-[11px] font-semibold text-[#8A661A]">
-                                          {q.category}
-                                        </span>
-                                        <p className="text-xs font-bold text-[#0F172A] mt-0.5">
-                                          {q.question}
-                                        </p>
-                                      </button>
-
-                                      {isOpen && (
-                                        <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
-                                          <div className="rounded-xl bg-[#F8FAFC] p-2.5">
-                                            <p className="font-semibold text-[#0F172A]">
-                                              Exemple de réponse :
-                                            </p>
-                                            <p className="mt-1 text-[#0F172A] leading-relaxed">
-                                              {q.sampleAnswer}
-                                            </p>
-                                            <p className="mt-1 text-[11px] text-[#8A661A] font-medium">
-                                              Conseil : {q.tip}
-                                            </p>
-                                          </div>
-                                          <textarea
-                                            rows={3}
-                                            value={practiceAnswer}
-                                            onChange={(e) => setPracticeAnswer(e.target.value)}
-                                            placeholder="Rédigez votre propre réponse..."
-                                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none"
-                                          />
-                                          <button
-                                            type="button"
-                                            disabled={aiLoading}
-                                            onClick={() => handleSubmitPractice(q, key)}
-                                            className="rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200"
-                                          >
-                                            Recevoir un retour IA
-                                          </button>
-                                          {fb && (
-                                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5 space-y-1">
-                                              <p className="font-bold text-emerald-900 font-mono-tabular">
-                                                Note : {fb.score} / 10
-                                              </p>
-                                              <p className="text-[#0F172A]">{fb.feedback}</p>
-                                              <p className="text-[#64748B]">
-                                                <strong>Version améliorée :</strong>{' '}
-                                                {fb.improvedAnswer}
-                                              </p>
-                                            </div>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
+                            {(interviewSession || interviewDraft) && (
+                              <InterviewCoachPanel
+                                user={user}
+                                cvData={cv}
+                                commerce={commerce}
+                                interviewSettings={interviewSettings}
+                                session={interviewSession}
+                                draft={interviewDraft}
+                                onRequireAuth={onOpenAccount}
+                                onSaveDraftToSpace={
+                                  user && interviewDraft
+                                    ? async () => {
+                                        const saved = await persistInterviewSession({
+                                          user,
+                                          interviewSettings,
+                                          ...interviewDraft,
+                                        });
+                                        setInterviewSession(saved);
+                                        setInterviewDraft(null);
+                                        return saved;
+                                      }
+                                    : undefined
+                                }
+                                onSessionUpdated={(patch) =>
+                                  setInterviewSession((prev) => (prev ? { ...prev, ...patch } : prev))
+                                }
+                              />
                             )}
                           </div>
                         )}

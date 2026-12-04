@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowLeft,
   Briefcase,
@@ -9,6 +10,7 @@ import {
   Download,
   Edit3,
   FileText,
+  FileUp,
   HelpCircle,
   Loader2,
   Lock,
@@ -16,6 +18,7 @@ import {
   Mail,
   MessageCircle,
   MessageSquare,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   Trash2,
@@ -43,6 +46,7 @@ import {
 } from 'firebase/firestore';
 import { DRAFT_STORAGE_KEY } from './CvWorkspace';
 import { CvRenderer } from './CvRenderer';
+import { InterviewCoachPanel } from './InterviewCoachPanel';
 import {
   loginWithEmail,
   logoutUser,
@@ -56,9 +60,14 @@ import {
   downloadBase64File,
   downloadCvAsPdf,
   downloadCvAsWord,
+  fileToBase64,
   triggerBlobDownload,
 } from '../lib/exportCv';
 import { db } from '../lib/firebase';
+import {
+  generateInterviewPrepFromServer,
+  persistInterviewSession,
+} from '../lib/interviewSessions';
 import { buildWhatsAppUrl, formatCurrencyAmount } from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired, parseTimestampMs } from '../lib/privateLinks';
 import {
@@ -68,9 +77,8 @@ import {
   CommerceSettings,
   CvData,
   CvTemplate,
-  InterviewFeedback,
-  InterviewQuestion,
   InterviewSessionDoc,
+  InterviewSettings,
   OfferItem,
   PaymentOrderDoc,
   PrivateLinkDoc,
@@ -93,6 +101,7 @@ interface ClientSpaceViewProps {
   offers: OfferItem[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  interviewSettings: InterviewSettings;
   savedCvs: UserCvDoc[];
   ownedPrivateLinks: PrivateLinkDoc[];
   adaptedOffers: AdaptedOfferDoc[];
@@ -166,6 +175,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   offers,
   commerce,
   adaptationSettings,
+  interviewSettings,
   savedCvs,
   ownedPrivateLinks,
   adaptedOffers,
@@ -207,12 +217,12 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   // Interview training state
   const [interviewCvKey, setInterviewCvKey] = useState<string>('');
   const [interviewOfferText, setInterviewOfferText] = useState<string>('');
+  const [selectedAdaptedOfferId, setSelectedAdaptedOfferId] = useState<string>('');
+  const [extractingOfferFile, setExtractingOfferFile] = useState(false);
   const [interviewLoading, setInterviewLoading] = useState(false);
   const [interviewError, setInterviewError] = useState('');
-  const [activeQuestions, setActiveQuestions] = useState<InterviewQuestion[]>([]);
-  const [selectedQuestionKey, setSelectedQuestionKey] = useState<string | null>(null);
-  const [practiceAnswer, setPracticeAnswer] = useState('');
-  const [practiceFeedback, setPracticeFeedback] = useState<Record<string, InterviewFeedback>>({});
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [optimisticSessions, setOptimisticSessions] = useState<Record<string, InterviewSessionDoc>>({});
 
   // Payment logs fetched across user's CVs
   const [paymentLogs, setPaymentLogs] = useState<UnifiedPaymentLog[]>([]);
@@ -231,7 +241,16 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
     [ownedPrivateLinks]
   );
 
-  const expiredOrRevokedLinksCount = ownedPrivateLinks.length - activePrivateLinks.length;
+  const activeTokenSet = useMemo(
+    () => new Set(activePrivateLinks.map((l) => l.token)),
+    [activePrivateLinks]
+  );
+
+  const expiredOrRevokedLinksCount = ownedPrivateLinks.filter(
+    (l) =>
+      isPrivateLinkInvalidOrExpired(l) &&
+      !(l.replacedByToken && activeTokenSet.has(l.replacedByToken))
+  ).length;
 
   const allCvs: UnifiedClientCv[] = useMemo(() => {
     const list: UnifiedClientCv[] = [
@@ -287,6 +306,30 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
       setInterviewCvKey(`${allCvs[0].kind}:${allCvs[0].id}`);
     }
   }, [allCvs, interviewCvKey]);
+
+  const mergedInterviewSessions: InterviewSessionDoc[] = useMemo(() => {
+    const byId = new Map<string, InterviewSessionDoc>();
+    for (const s of interviewSessions) {
+      byId.set(s.id, { ...s, ...(optimisticSessions[s.id] || {}) });
+    }
+    for (const [id, opt] of Object.entries(optimisticSessions)) {
+      if (!byId.has(id)) {
+        byId.set(id, opt);
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) =>
+        (parseTimestampMs(b.updatedAt) || parseTimestampMs(b.createdAt) || 0) -
+        (parseTimestampMs(a.updatedAt) || parseTimestampMs(a.createdAt) || 0)
+    );
+  }, [interviewSessions, optimisticSessions]);
+
+  const activeInterviewSession = useMemo(() => {
+    if (selectedSessionId) {
+      return mergedInterviewSessions.find((s) => s.id === selectedSessionId) || null;
+    }
+    return mergedInterviewSessions[0] || null;
+  }, [mergedInterviewSessions, selectedSessionId]);
 
   // Load adaptation & recharge logs when viewing Paiements tab
   useEffect(() => {
@@ -691,83 +734,136 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
     }
   };
 
-  const handleGenerateInterview = async () => {
-    const selectedCv = allCvs.find((c) => `${c.kind}:${c.id}` === interviewCvKey) || allCvs[0];
+  const handleImportInterviewOfferFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setInterviewError('');
+    setExtractingOfferFile(true);
+    try {
+      const base64Data = await fileToBase64(file);
+      const res = await fetch('/api/ai/extract-job-offer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type,
+          base64Data,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        jobOfferText?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(json.error || 'Impossible de lire ce fichier d’offre.');
+      }
+      setInterviewOfferText(json.jobOfferText || '');
+      setSelectedAdaptedOfferId('');
+    } catch (err) {
+      setInterviewError(
+        err instanceof Error ? err.message : 'Erreur lors de l’import de l’offre d’emploi.'
+      );
+    } finally {
+      setExtractingOfferFile(false);
+    }
+  };
+
+  const handleGenerateInterview = async (overrideParams?: {
+    cvKey?: string;
+    offerText?: string;
+    adaptedOfferId?: string;
+    jobTitleHint?: string;
+  }) => {
+    const targetCvKey = overrideParams?.cvKey || interviewCvKey;
+    const selectedCv = allCvs.find((c) => `${c.kind}:${c.id}` === targetCvKey) || allCvs[0];
     if (!selectedCv) {
       setInterviewError('Créez ou rattachez d’abord un CV dans « Mes CV ».');
       return;
     }
+    const rawOffer = (overrideParams?.offerText ?? interviewOfferText).trim();
+    const effectiveOfferText =
+      rawOffer.length > 0
+        ? rawOffer
+        : `Entretien général basé sur le profil du CV : ${selectedCv.cvData.headline || selectedCv.title}`;
+
     setInterviewError('');
     setInterviewLoading(true);
     try {
-      const res = await fetch('/api/ai/interview-prep', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cvData: selectedCv.cvData,
-          jobOffer: interviewOfferText.trim(),
-        }),
+      const generated = await generateInterviewPrepFromServer({
+        cvData: selectedCv.cvData,
+        jobOffer: effectiveOfferText,
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Préparation impossible pour le moment.');
-      const nextQuestions = (json.questions || []) as InterviewQuestion[];
-      setActiveQuestions(nextQuestions);
-      setSelectedQuestionKey(nextQuestions[0]?.id || (nextQuestions[0] ? '0' : null));
-      setPracticeFeedback({});
-      setPracticeAnswer('');
 
-      // Persist session under /users/{uid}/interviewSessions
-      if (nextQuestions.length > 0) {
-        const firstLine = interviewOfferText.trim().split('\n')[0]?.slice(0, 90);
-        const derivedJobTitle =
-          firstLine && firstLine.length >= 3
-            ? firstLine
-            : selectedCv.cvData.headline || selectedCv.title || 'Entretien ciblé';
-        await addDoc(collection(db, 'users', user.uid, 'interviewSessions'), {
-          userId: user.uid,
-          cvTitle: selectedCv.title.slice(0, 140),
-          jobTitle: derivedJobTitle.slice(0, 140),
-          jobOfferText:
-            interviewOfferText.trim().length >= 10
-              ? interviewOfferText.trim().slice(0, 12000)
-              : `Préparation générale basée sur le CV : ${selectedCv.title}`.slice(0, 12000),
-          questions: nextQuestions.slice(0, 12),
-          createdAt: serverTimestamp(),
-        });
-      }
+      const firstLine = rawOffer.split('\n').map((s) => s.trim()).find(Boolean) || '';
+      const derivedJobTitle =
+        overrideParams?.jobTitleHint ||
+        (firstLine.length >= 3
+          ? firstLine.slice(0, 120)
+          : selectedCv.cvData.headline || selectedCv.title || 'Entretien ciblé');
+
+      const createdSession = await persistInterviewSession({
+        user,
+        interviewSettings,
+        cvKind: selectedCv.kind,
+        cvId: selectedCv.id,
+        cvTitle: selectedCv.title,
+        adaptedOfferId: overrideParams?.adaptedOfferId || selectedAdaptedOfferId || undefined,
+        jobTitle: derivedJobTitle,
+        jobOfferText: effectiveOfferText,
+        pitch60s: generated.pitch60s,
+        questions: generated.questions,
+        questionsForRecruiter: generated.questionsForRecruiter,
+        practicalTips: generated.practicalTips,
+      });
+
+      setOptimisticSessions((prev) => ({
+        ...prev,
+        [createdSession.id]: createdSession,
+      }));
+      setSelectedSessionId(createdSession.id);
     } catch (err) {
-      setInterviewError(err instanceof Error ? err.message : 'Erreur lors de la préparation.');
+      setInterviewError(
+        err instanceof Error
+          ? err.message
+          : "Le service de préparation à l'entretien est très sollicité en ce moment. Réessayez dans un instant."
+      );
     } finally {
       setInterviewLoading(false);
     }
   };
 
-  const handleSubmitPractice = async (q: InterviewQuestion, key: string) => {
-    if (!practiceAnswer.trim()) return;
-    const selectedCv = allCvs.find((c) => `${c.kind}:${c.id}` === interviewCvKey) || allCvs[0];
-    setInterviewLoading(true);
-    setInterviewError('');
-    try {
-      const res = await fetch('/api/ai/interview-feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cvData: selectedCv?.cvData || {},
-          question: q.question,
-          userAnswer: practiceAnswer,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Retour impossible pour le moment.');
-      setPracticeFeedback((prev) => ({
-        ...prev,
-        [key]: json as InterviewFeedback,
-      }));
-    } catch (err) {
-      setInterviewError(err instanceof Error ? err.message : 'Erreur lors du retour.');
-    } finally {
-      setInterviewLoading(false);
+  const handlePrepareFromAdaptedOffer = (offer: AdaptedOfferDoc) => {
+    const targetKey = `${offer.cvKind}:${offer.cvId}`;
+    const hasMatchingCv = allCvs.some((c) => `${c.kind}:${c.id}` === targetKey);
+    const resolvedCvKey = hasMatchingCv
+      ? targetKey
+      : allCvs[0]
+      ? `${allCvs[0].kind}:${allCvs[0].id}`
+      : '';
+
+    if (resolvedCvKey) setInterviewCvKey(resolvedCvKey);
+    setInterviewOfferText(offer.jobOfferText);
+    setSelectedAdaptedOfferId(offer.id);
+    setActiveTab('interview');
+
+    const existingSession = mergedInterviewSessions.find(
+      (s) =>
+        s.adaptedOfferId === offer.id ||
+        (s.jobOfferText && s.jobOfferText.trim() === offer.jobOfferText.trim())
+    );
+    if (existingSession) {
+      setSelectedSessionId(existingSession.id);
+      setInterviewError('');
+      return;
     }
+
+    void handleGenerateInterview({
+      cvKey: resolvedCvKey,
+      offerText: offer.jobOfferText,
+      adaptedOfferId: offer.id,
+      jobTitleHint: offer.jobTitle,
+    });
   };
 
   const handleDeleteAccountAndData = async () => {
@@ -1166,7 +1262,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                             </span>
                           )}
 
-                          {!item.unlimitedAdaptations && !maxReached && (
+                          {unlocked && !item.unlimitedAdaptations && !maxReached && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1289,14 +1385,11 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setInterviewOfferText(offer.jobOfferText);
-                              setActiveTab('interview');
-                            }}
-                            className="inline-flex items-center gap-1 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-1.5 text-xs font-semibold text-[#C9A24D]"
+                            onClick={() => handlePrepareFromAdaptedOffer(offer)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-1.5 text-xs font-semibold text-[#C9A24D]"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
-                            S’entraîner à l’entretien
+                            Préparer l’entretien
                           </button>
                           <button
                             type="button"
@@ -1391,209 +1484,258 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
 
         {/* TAB 4: ENTRAÎNEMENT AUX ENTRETIENS */}
         {activeTab === 'interview' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200/90 p-5 space-y-4 shadow-xs">
-              <div>
-                <h2 className="text-lg font-bold text-[#0F172A] font-display">
-                  Entraînement aux entretiens
-                </h2>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Choisissez un de vos CV, collez l’offre ciblée (facultatif) et entraînez-vous
-                  avec des questions sur mesure et des retours personnalisés.
-                </p>
-              </div>
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* New Preparation Form */}
+              <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200/90 p-5 space-y-4 shadow-xs">
+                <div>
+                  <h2 className="text-lg font-bold text-[#0F172A] font-display">
+                    Préparation et entraînement aux entretiens
+                  </h2>
+                  <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                    Générez gratuitement votre fiche complète (présentation 60s, 10 questions
+                    probables avec méthode STAR, 5 questions au recruteur, conseils pratiques et PDF),
+                    puis entraînez-vous avec {interviewSettings.includedEvaluations} évaluations
+                    incluses par offre.
+                  </p>
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                  CV utilisé pour l’entretien
-                </label>
-                <select
-                  value={interviewCvKey}
-                  onChange={(e) => setInterviewCvKey(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#0F172A]"
-                >
-                  {allCvs.length === 0 ? (
-                    <option value="">Aucun CV disponible</option>
-                  ) : (
-                    allCvs.map((c) => (
-                      <option key={`${c.kind}:${c.id}`} value={`${c.kind}:${c.id}`}>
-                        {c.title}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
-
-              {adaptedOffers.length > 0 && (
                 <div>
                   <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                    Pré-remplir avec une offre déjà adaptée (facultatif)
+                    CV utilisé pour l’entretien
                   </label>
                   <select
-                    defaultValue=""
-                    onChange={(e) => {
-                      const found = adaptedOffers.find((o) => o.id === e.target.value);
-                      if (found) setInterviewOfferText(found.jobOfferText);
-                    }}
-                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+                    value={interviewCvKey}
+                    onChange={(e) => setInterviewCvKey(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#0F172A]"
                   >
-                    <option value="">— Choisir une offre adaptée —</option>
-                    {adaptedOffers.map((o) => (
-                      <option key={o.id} value={o.id}>
-                        {o.jobTitle} ({o.cvTitle})
-                      </option>
-                    ))}
+                    {allCvs.length === 0 ? (
+                      <option value="">Aucun CV disponible</option>
+                    ) : (
+                      allCvs.map((c) => (
+                        <option key={`${c.kind}:${c.id}`} value={`${c.kind}:${c.id}`}>
+                          {c.title}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
-              )}
 
-              <div>
-                <label className="block text-xs font-semibold text-[#0F172A] mb-1">
-                  Description du poste / offre d’emploi (facultatif)
-                </label>
-                <textarea
-                  rows={4}
-                  value={interviewOfferText}
-                  onChange={(e) => setInterviewOfferText(e.target.value)}
-                  placeholder="Collez l’offre d’emploi ou précisez le poste visé..."
-                  className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
-                />
+                {adaptedOffers.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                      Choisir une offre déjà adaptée (facultatif)
+                    </label>
+                    <select
+                      value={selectedAdaptedOfferId}
+                      onChange={(e) => {
+                        const found = adaptedOffers.find((o) => o.id === e.target.value);
+                        setSelectedAdaptedOfferId(e.target.value);
+                        if (found) {
+                          setInterviewOfferText(found.jobOfferText);
+                          const matchCv = `${found.cvKind}:${found.cvId}`;
+                          if (allCvs.some((c) => `${c.kind}:${c.id}` === matchCv)) {
+                            setInterviewCvKey(matchCv);
+                          }
+                        }
+                      }}
+                      className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+                    >
+                      <option value="">— Saisir ou importer une autre offre —</option>
+                      {adaptedOffers.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.jobTitle} ({o.cvTitle})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-[#0F172A]">
+                      Offre d’emploi ciblée (collez le texte ou importez un fichier)
+                    </label>
+                    <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:border-[#C9A24D]">
+                      {extractingOfferFile ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-[#9A7420]" />
+                      ) : (
+                        <FileUp className="w-3 h-3 text-[#9A7420]" />
+                      )}
+                      Importer une offre
+                      <input
+                        type="file"
+                        accept=".pdf,.docx,.txt,image/*"
+                        onChange={handleImportInterviewOfferFile}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={interviewOfferText}
+                    onChange={(e) => {
+                      setInterviewOfferText(e.target.value);
+                      if (selectedAdaptedOfferId) setSelectedAdaptedOfferId('');
+                    }}
+                    placeholder="Collez l’annonce complète ou précisez le poste visé..."
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+                  />
+                </div>
+
+                {interviewError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      <AlertCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                      <p className="text-xs font-medium text-rose-800">{interviewError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={interviewLoading}
+                      onClick={() => void handleGenerateInterview()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-700 hover:bg-rose-800 px-3 py-1.5 text-[11px] font-bold text-white shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Réessayer
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={interviewLoading || extractingOfferFile || allCvs.length === 0}
+                  onClick={() => void handleGenerateInterview()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm disabled:opacity-50 transition-all"
+                >
+                  {interviewLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Préparation de votre fiche en cours...
+                    </>
+                  ) : (
+                    <>
+                      <MessageSquare className="w-4 h-4" />
+                      Préparer l’entretien
+                    </>
+                  )}
+                </button>
               </div>
 
-              {interviewError && (
-                <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-3">
-                  {interviewError}
-                </p>
-              )}
-
-              <button
-                type="button"
-                disabled={interviewLoading || allCvs.length === 0}
-                onClick={handleGenerateInterview}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-3 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm disabled:opacity-50 transition-all"
-              >
-                {interviewLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+              {/* Saved Interview Sessions History per Offer */}
+              <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200/90 p-5 space-y-3 shadow-xs">
+                <h3 className="text-sm font-bold text-[#0F172A] font-display">
+                  Mes préparations enregistrées ({mergedInterviewSessions.length})
+                </h3>
+                {mergedInterviewSessions.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-4 text-center">
+                    Vos fiches de préparation et vos réponses évaluées apparaîtront ici par offre.
+                  </p>
                 ) : (
-                  <MessageSquare className="w-4 h-4" />
-                )}
-                Générer une simulation d’entretien
-              </button>
-
-              {activeQuestions.length > 0 && (
-                <div className="space-y-2.5 pt-2 border-t border-slate-100">
-                  {activeQuestions.map((q, idx) => {
-                    const key = q.id || String(idx);
-                    const isOpen = selectedQuestionKey === key;
-                    const fb = practiceFeedback[key];
-                    return (
-                      <div key={key} className="rounded-xl border border-slate-200 p-3.5 space-y-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedQuestionKey(isOpen ? null : key);
-                            setPracticeAnswer('');
-                          }}
-                          className="w-full text-left"
+                  <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                    {mergedInterviewSessions.map((sess) => {
+                      const isSelected = activeInterviewSession?.id === sess.id;
+                      const evalCount = sess.evaluations
+                        ? Object.keys(sess.evaluations).length
+                        : 0;
+                      const remaining =
+                        typeof sess.evaluationsRemaining === 'number'
+                          ? sess.evaluationsRemaining
+                          : interviewSettings.includedEvaluations;
+                      return (
+                        <div
+                          key={sess.id}
+                          className={`rounded-xl border p-3 flex items-start justify-between gap-2 transition-colors ${
+                            isSelected
+                              ? 'border-[#C9A24D] bg-[#C9A24D]/8'
+                              : 'border-slate-200 hover:border-slate-300'
+                          }`}
                         >
-                          <span className="text-[11px] font-semibold text-[#8A661A]">
-                            {q.category}
-                          </span>
-                          <p className="text-xs font-bold text-[#0F172A] mt-0.5">{q.question}</p>
-                        </button>
-
-                        {isOpen && (
-                          <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
-                            <div className="rounded-xl bg-[#F8FAFC] p-3">
-                              <p className="font-semibold text-[#0F172A]">Exemple de réponse :</p>
-                              <p className="mt-1 text-[#0F172A] leading-relaxed">
-                                {q.sampleAnswer}
-                              </p>
-                              <p className="mt-1.5 text-[11px] text-[#8A661A] font-medium">
-                                Conseil : {q.tip}
-                              </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedSessionId(sess.id);
+                              setInterviewError('');
+                            }}
+                            className="flex-1 text-left min-w-0"
+                          >
+                            <p className="text-xs font-bold text-[#0F172A] truncate">
+                              {sess.jobTitle}
+                            </p>
+                            <p className="text-[11px] text-[#64748B] mt-0.5 truncate">
+                              {sess.cvTitle} · {sess.questions?.length || 0} questions ·{' '}
+                              {evalCount} évaluée(s)
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                              <span className="text-[10px] font-semibold text-[#0F172A] bg-white border border-slate-200 rounded px-1.5 py-0.5 font-mono-tabular">
+                                {sess.unlimitedEvaluations
+                                  ? 'Évaluations illimitées'
+                                  : `${remaining} éval. restante(s)`}
+                              </span>
+                              <span className="text-[10px] text-[#64748B]">
+                                {formatFrDate(sess.createdAt)}
+                              </span>
                             </div>
-                            <textarea
-                              rows={3}
-                              value={practiceAnswer}
-                              onChange={(e) => setPracticeAnswer(e.target.value)}
-                              placeholder="Rédigez votre réponse d’entraînement..."
-                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
-                            />
-                            <button
-                              type="button"
-                              disabled={interviewLoading}
-                              onClick={() => handleSubmitPractice(q, key)}
-                              className="rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-semibold text-white"
-                            >
-                              Évaluer ma réponse
-                            </button>
-                            {fb && (
-                              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 space-y-1">
-                                <p className="font-bold text-emerald-900">
-                                  Note : {fb.score} / 10
-                                </p>
-                                <p className="text-[#0F172A]">{fb.feedback}</p>
-                                <p className="text-[#64748B]">
-                                  <strong>Version améliorée :</strong> {fb.improvedAnswer}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOptimisticSessions((prev) => {
+                                const copy = { ...prev };
+                                delete copy[sess.id];
+                                return copy;
+                              });
+                              if (selectedSessionId === sess.id) {
+                                setSelectedSessionId(null);
+                              }
+                              void deleteDoc(
+                                doc(db, 'users', user.uid, 'interviewSessions', sess.id)
+                              );
+                            }}
+                            className="p-1.5 rounded-lg text-[#64748B] hover:text-rose-600 shrink-0"
+                            title="Supprimer cette préparation"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
-            {/* Saved Interview Sessions */}
-            <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200/90 p-5 space-y-3 shadow-xs">
-              <h3 className="text-sm font-bold text-[#0F172A] font-display">
-                Mes sessions enregistrées ({interviewSessions.length})
-              </h3>
-              {interviewSessions.length === 0 ? (
-                <p className="text-xs text-[#64748B] py-4 text-center">
-                  Vos simulations générées apparaîtront ici pour réviser à tout moment.
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {interviewSessions.map((sess) => (
-                    <div
-                      key={sess.id}
-                      className="rounded-xl border border-slate-200 p-3 flex items-start justify-between gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveQuestions(sess.questions || []);
-                          setSelectedQuestionKey(sess.questions?.[0]?.id || '0');
-                          setPracticeFeedback({});
-                        }}
-                        className="flex-1 text-left"
-                      >
-                        <p className="text-xs font-bold text-[#0F172A]">{sess.jobTitle}</p>
-                        <p className="text-[11px] text-[#64748B] mt-0.5">
-                          {sess.cvTitle} · {sess.questions?.length || 0} questions ·{' '}
-                          {formatFrDate(sess.createdAt)}
-                        </p>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          deleteDoc(doc(db, 'users', user.uid, 'interviewSessions', sess.id))
-                        }
-                        className="p-1.5 rounded-lg text-[#64748B] hover:text-rose-600"
-                        title="Supprimer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Active Coach Panel */}
+            {activeInterviewSession && (() => {
+              const matchedCv =
+                allCvs.find(
+                  (c) =>
+                    activeInterviewSession.cvKind &&
+                    activeInterviewSession.cvId &&
+                    `${c.kind}:${c.id}` ===
+                      `${activeInterviewSession.cvKind}:${activeInterviewSession.cvId}`
+                ) ||
+                allCvs.find((c) => `${c.kind}:${c.id}` === interviewCvKey) ||
+                allCvs[0];
+
+              return (
+                <InterviewCoachPanel
+                  user={user}
+                  cvData={matchedCv?.cvData || ({} as CvData)}
+                  commerce={commerce}
+                  interviewSettings={interviewSettings}
+                  session={activeInterviewSession}
+                  onSessionUpdated={(patch) => {
+                    setOptimisticSessions((prev) => ({
+                      ...prev,
+                      [activeInterviewSession.id]: {
+                        ...(prev[activeInterviewSession.id] || activeInterviewSession),
+                        ...patch,
+                      },
+                    }));
+                  }}
+                />
+              );
+            })()}
           </div>
         )}
 

@@ -26,7 +26,7 @@ service cloud.firestore {
     }
 
     function isValidPrivateToken(token) {
-      return token is string && token.size() >= 12 && token.size() <= 128 && token.matches('^[a-zA-Z0-9_\\-]+$');
+      return token is string && token.size() >= 8 && token.size() <= 128 && token.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     // Strict single administrator check: verified email only, no self-registration
@@ -77,6 +77,35 @@ service cloud.firestore {
         || (!hasAdaptationsSettings() && data.adaptationsRemaining == 2);
     }
 
+    function hasInterviewSettings() {
+      return exists(/databases/$(database)/documents/settings/interview);
+    }
+
+    function getIncludedEvaluations() {
+      return get(/databases/$(database)/documents/settings/interview).data.includedEvaluations;
+    }
+
+    function isZeroEvaluationsRemaining(data) {
+      return ('evaluationsRemaining' in data && data.evaluationsRemaining == 0)
+        || (!('evaluationsRemaining' in data) && hasInterviewSettings() && getIncludedEvaluations() == 0);
+    }
+
+    function canDecrementEvaluations(prev, next) {
+      return ('evaluationsRemaining' in prev && prev.evaluationsRemaining >= 1 && next.evaluationsRemaining == prev.evaluationsRemaining - 1)
+        || (!('evaluationsRemaining' in prev) && hasInterviewSettings() && getIncludedEvaluations() >= 1 && next.evaluationsRemaining == getIncludedEvaluations() - 1)
+        || (!('evaluationsRemaining' in prev) && !hasInterviewSettings() && next.evaluationsRemaining == 4);
+    }
+
+    function canIncrementEvaluationsUsed(prev, next) {
+      return ('evaluationsUsed' in prev && next.evaluationsUsed == prev.evaluationsUsed + 1)
+        || (!('evaluationsUsed' in prev) && next.evaluationsUsed == 1);
+    }
+
+    function matchesInitialEvaluationQuota(data) {
+      return (hasInterviewSettings() && data.evaluationsRemaining == getIncludedEvaluations())
+        || (!hasInterviewSettings() && data.evaluationsRemaining == 5);
+    }
+
     function isValidHomeSettings(data) {
       return data.keys().hasAll(['heroTitle', 'heroSubtitle', 'slides', 'updatedAt'])
         && data.keys().hasOnly(['heroTitle', 'heroSubtitle', 'helpTitle', 'helpContent', 'publicAppUrl', 'slides', 'updatedAt'])
@@ -109,6 +138,15 @@ service cloud.firestore {
         && data.includedAdaptations is number && data.includedAdaptations >= 0 && data.includedAdaptations <= 100
         && data.rechargePriceAmount is number && data.rechargePriceAmount >= 0 && data.rechargePriceAmount <= 1000000
         && data.maxRecharges is number && data.maxRecharges >= 0 && data.maxRecharges <= 50
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInterviewSettings(data) {
+      return data.keys().hasAll(['includedEvaluations', 'rechargePriceAmount', 'evaluationsPerRecharge', 'updatedAt'])
+        && data.keys().hasOnly(['includedEvaluations', 'rechargePriceAmount', 'evaluationsPerRecharge', 'updatedAt'])
+        && data.includedEvaluations is int && data.includedEvaluations >= 0 && data.includedEvaluations <= 100
+        && data.rechargePriceAmount is number && data.rechargePriceAmount >= 0 && data.rechargePriceAmount <= 1000000
+        && data.evaluationsPerRecharge is int && data.evaluationsPerRecharge >= 1 && data.evaluationsPerRecharge <= 100
         && data.updatedAt == request.time;
     }
 
@@ -198,26 +236,26 @@ service cloud.firestore {
         && data.status in ['locked', 'unlocked']
         && isValidId(data.templateId)
         && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
-        && (!('offerLabel' in data) || (data.offerLabel is string && data.offerLabel.size() <= 80))
-        && (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 40))
+        && (!('offerLabel' in data) || data.offerLabel == null || (data.offerLabel is string && data.offerLabel.size() <= 80))
+        && (!('priceLabel' in data) || data.priceLabel == null || (data.priceLabel is string && data.priceLabel.size() <= 40))
         && data.cvData is map
-        && (!('coverLetter' in data) || (data.coverLetter is string && data.coverLetter.size() <= 15000))
+        && (!('coverLetter' in data) || data.coverLetter == null || (data.coverLetter is string && data.coverLetter.size() <= 15000))
         && (!('hasPdfFile' in data) || data.hasPdfFile is bool)
         && (!('hasWordFile' in data) || data.hasWordFile is bool)
-        && (!('pdfFileName' in data) || (data.pdfFileName is string && data.pdfFileName.size() <= 140))
-        && (!('wordFileName' in data) || (data.wordFileName is string && data.wordFileName.size() <= 140))
-        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
-        && (!('clientEditedAt' in data) || data.clientEditedAt is timestamp)
+        && (!('pdfFileName' in data) || data.pdfFileName == null || (data.pdfFileName is string && data.pdfFileName.size() <= 140))
+        && (!('wordFileName' in data) || data.wordFileName == null || (data.wordFileName is string && data.wordFileName.size() <= 140))
+        && (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!('clientEditedAt' in data) || data.clientEditedAt == null || data.clientEditedAt is timestamp)
         && (!('adaptationsRemaining' in data) || (data.adaptationsRemaining is number && data.adaptationsRemaining >= 0 && data.adaptationsRemaining <= 500))
         && (!('rechargesUsed' in data) || (data.rechargesUsed is number && data.rechargesUsed >= 0 && data.rechargesUsed <= 100))
         && (!('unlimitedAdaptations' in data) || data.unlimitedAdaptations is bool)
         && (!('rechargeRequested' in data) || data.rechargeRequested is bool)
-        && (!('rechargeRequestedAt' in data) || data.rechargeRequestedAt is timestamp)
+        && (!('rechargeRequestedAt' in data) || data.rechargeRequestedAt == null || data.rechargeRequestedAt is timestamp)
         && (!('revoked' in data) || data.revoked is bool)
         && (!('revokedAt' in data) || data.revokedAt == null || data.revokedAt is timestamp)
         && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
-        && (!('replacedByToken' in data) || (data.replacedByToken is string && data.replacedByToken.size() <= 128))
-        && (!('replacedFromToken' in data) || (data.replacedFromToken is string && data.replacedFromToken.size() <= 128))
+        && (!('replacedByToken' in data) || data.replacedByToken == null || (data.replacedByToken is string && data.replacedByToken.size() <= 128))
+        && (!('replacedFromToken' in data) || data.replacedFromToken == null || (data.replacedFromToken is string && data.replacedFromToken.size() <= 128))
         && (!('countedInStats' in data) || data.countedInStats is bool)
         && data.updatedAt == request.time;
     }
@@ -255,14 +293,35 @@ service cloud.firestore {
     }
 
     function isValidInterviewSession(data, uid) {
-      return data.keys().hasAll(['userId', 'cvTitle', 'jobTitle', 'jobOfferText', 'questions', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'cvTitle', 'jobTitle', 'jobOfferText', 'questions', 'createdAt'])
+      return data.keys().hasAll(['userId', 'cvTitle', 'jobTitle', 'jobOfferText', 'questions', 'evaluationsRemaining', 'evaluationsUsed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'userEmail', 'clientName', 'cvKind', 'cvId', 'cvTitle', 'adaptedOfferId',
+          'jobTitle', 'jobOfferText', 'pitch60s', 'questions', 'questionsForRecruiter',
+          'practicalTips', 'evaluations', 'evaluationsRemaining', 'evaluationsUsed',
+          'unlimitedEvaluations', 'rechargeRequested', 'rechargeRequestedAt',
+          'createdAt', 'updatedAt'
+        ])
         && isValidId(data.userId) && data.userId == uid
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
+        && (!('clientName' in data) || (data.clientName is string && data.clientName.size() <= 140))
+        && (!('cvKind' in data) || data.cvKind in ['userCv', 'privateLink'])
+        && (!('cvId' in data) || (data.cvId is string && data.cvId.size() <= 128))
         && data.cvTitle is string && data.cvTitle.size() >= 1 && data.cvTitle.size() <= 140
+        && (!('adaptedOfferId' in data) || (data.adaptedOfferId is string && data.adaptedOfferId.size() <= 128))
         && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 140
         && data.jobOfferText is string && data.jobOfferText.size() >= 10 && data.jobOfferText.size() <= 12000
+        && (!('pitch60s' in data) || (data.pitch60s is string && data.pitch60s.size() <= 5000))
         && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 12 && data.questions[0] is map
-        && data.createdAt == request.time;
+        && (!('questionsForRecruiter' in data) || (data.questionsForRecruiter is list && data.questionsForRecruiter.size() <= 10 && (data.questionsForRecruiter.size() == 0 || data.questionsForRecruiter[0] is string)))
+        && (!('practicalTips' in data) || data.practicalTips is map)
+        && (!('evaluations' in data) || (data.evaluations is map && data.evaluations.size() <= 24))
+        && data.evaluationsRemaining is int && data.evaluationsRemaining >= 0 && data.evaluationsRemaining <= 500
+        && data.evaluationsUsed is int && data.evaluationsUsed >= 0 && data.evaluationsUsed <= 1000
+        && (!('unlimitedEvaluations' in data) || data.unlimitedEvaluations is bool)
+        && (!('rechargeRequested' in data) || data.rechargeRequested is bool)
+        && (!('rechargeRequestedAt' in data) || data.rechargeRequestedAt == null || data.rechargeRequestedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
     }
 
     function isValidPublicStats(data) {
@@ -301,7 +360,8 @@ service cloud.firestore {
       allow create, update: if isValidId(settingId) && isAdmin() && (
         (settingId == 'home' && isValidHomeSettings(incoming())) ||
         (settingId == 'commerce' && isValidCommerceSettings(incoming())) ||
-        (settingId == 'adaptations' && isValidAdaptationSettings(incoming()))
+        (settingId == 'adaptations' && isValidAdaptationSettings(incoming())) ||
+        (settingId == 'interview' && isValidInterviewSettings(incoming()))
       );
       allow delete: if isValidId(settingId) && isAdmin();
     }
@@ -358,10 +418,56 @@ service cloud.firestore {
       match /interviewSessions/{sessionId} {
         allow get: if isValidId(userId) && isValidId(sessionId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
         allow list: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
-        allow create: if isValidId(userId) && isValidId(sessionId) && isSignedIn() && request.auth.uid == userId && isValidInterviewSession(incoming(), userId);
-        allow update: if false;
+        allow create: if isValidId(userId)
+          && isValidId(sessionId)
+          && isSignedIn()
+          && request.auth.uid == userId
+          && isValidInterviewSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && matchesInitialEvaluationQuota(incoming())
+          && incoming().evaluationsUsed == 0
+          && (!('unlimitedEvaluations' in incoming()) || incoming().unlimitedEvaluations == false)
+          && (!('rechargeRequested' in incoming()) || incoming().rechargeRequested == false)
+          && !('rechargeRequestedAt' in incoming())
+          && (!('evaluations' in incoming()) || incoming().evaluations.size() == 0);
+        allow update: if isValidId(userId)
+          && isValidId(sessionId)
+          && isSignedIn()
+          && isValidInterviewSession(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && (
+            isAdmin() ||
+            (
+              request.auth.uid == userId &&
+              (
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['evaluations', 'evaluationsRemaining', 'evaluationsUsed', 'updatedAt']) &&
+                  (!('unlimitedEvaluations' in existing()) || existing().unlimitedEvaluations == false) &&
+                  canDecrementEvaluations(existing(), incoming()) &&
+                  canIncrementEvaluationsUsed(existing(), incoming())
+                ) ||
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['evaluations', 'evaluationsUsed', 'updatedAt']) &&
+                  ('unlimitedEvaluations' in existing() && existing().unlimitedEvaluations == true) &&
+                  canIncrementEvaluationsUsed(existing(), incoming())
+                ) ||
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['rechargeRequested', 'rechargeRequestedAt', 'updatedAt']) &&
+                  incoming().rechargeRequested == true &&
+                  incoming().rechargeRequestedAt == request.time &&
+                  (!('unlimitedEvaluations' in existing()) || existing().unlimitedEvaluations == false) &&
+                  isZeroEvaluationsRemaining(existing())
+                )
+              )
+            )
+          );
         allow delete: if isValidId(userId) && isValidId(sessionId) && isSignedIn() && (request.auth.uid == userId || isAdmin());
       }
+    }
+
+    match /{path=**}/interviewSessions/{sessionId} {
+      allow list: if isAdmin();
     }
 
     match /userCvs/{cvId} {
@@ -465,7 +571,7 @@ service cloud.firestore {
             incoming().clientName == existing().clientName &&
             incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
             (
-              (incoming().ownerUid == request.auth.uid && (!('ownerUid' in existing()) || existing().ownerUid == '')) ||
+              (incoming().ownerUid == request.auth.uid && (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid == null)) ||
               (incoming().ownerUid == '' && 'ownerUid' in existing() && existing().ownerUid == request.auth.uid)
             )
           ) ||
@@ -485,7 +591,7 @@ service cloud.firestore {
                     isSignedIn() &&
                     'ownerUid' in incoming() &&
                     incoming().ownerUid == request.auth.uid &&
-                    (!('ownerUid' in existing()) || existing().ownerUid == '')
+                    (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid == null)
                   )
                 )
               ) ||
@@ -557,7 +663,8 @@ service cloud.firestore {
               get(/databases/$(database)/documents/privateLinks/$(token)).data.status == 'unlocked' &&
               !isPrivateLinkRevokedOrExpired(get(/databases/$(database)/documents/privateLinks/$(token)).data) &&
               incoming().action in ['client_adapt', 'client_recharge_request'] &&
-              incoming().delta in [-1, 0]
+              incoming().delta in [-1, 0] &&
+              (!('userId' in incoming()) || (isSignedIn() && incoming().userId == request.auth.uid))
             )
           );
         allow update, delete: if false;
