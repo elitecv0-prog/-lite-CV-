@@ -637,12 +637,30 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
           active: decoded.active !== false,
           includeWord: decoded.includeWord !== false,
           includeCoverLetter: Boolean(decoded.includeCoverLetter),
+          includeInterviewPrep:
+            typeof decoded.includeInterviewPrep === 'boolean'
+              ? decoded.includeInterviewPrep
+              : undefined,
+          includeAdaptations:
+            typeof decoded.includeAdaptations === 'boolean'
+              ? decoded.includeAdaptations
+              : undefined,
+          badgeLabel:
+            typeof decoded.badgeLabel === 'string' && decoded.badgeLabel.trim()
+              ? decoded.badgeLabel.trim()
+              : undefined,
           offerKind: decoded.offerKind as OfferItem['offerKind'],
           sortOrder: typeof decoded.sortOrder === 'number' ? decoded.sortOrder : 0,
         };
       })
-      .filter((o) => o.id && o.title)
-      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+      .filter((o) => o.id && o.title);
+
+    const defaultFullPack = DEFAULT_OFFERS.find((o) => o.id === 'offer-pack-complet');
+    if (defaultFullPack && !list.some((o) => o.id === defaultFullPack.id)) {
+      list.push(defaultFullPack);
+    }
+
+    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
     return list.length > 0 ? list : DEFAULT_OFFERS;
   } catch {
     return DEFAULT_OFFERS;

@@ -48,7 +48,11 @@ import {
   buildWhatsAppUrl,
   computePackSavings,
   formatCurrencyAmount,
+  getDefaultCvOffer,
+  getOfferBadgeLabel,
   getOfferPriceDisplay,
+  isFullPackOffer,
+  isPackWithCoverLetter,
   resolveOfferKind,
 } from '../lib/pricing';
 import { sanitizeCommunityUrl } from '../lib/publicStats';
@@ -295,26 +299,29 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const activeTemplate =
     templates.find((t) => t.id === templateId) || templates[0] || initialTemplate;
 
+  const defaultCvOffer = getDefaultCvOffer(offers);
   const chosenOffer =
-    fallbackOfferList.find((o) => o.id === selectedOfferId) || fallbackOfferList[0] || offers[0];
-  const packSavings = computePackSavings(offers);
+    fallbackOfferList.find((o) => o.id === selectedOfferId) ||
+    fallbackOfferList[0] ||
+    defaultCvOffer;
   const activeOfferQuote =
     promoQuote?.valid && chosenOffer && promoQuote.offerPrices?.[chosenOffer.id]?.applicable
       ? promoQuote.offerPrices[chosenOffer.id]
       : null;
   const effectivePriceAmount = activeOfferQuote
     ? activeOfferQuote.appliedPriceAmount
-    : chosenOffer?.priceAmount ?? 1500;
-  const normalPriceDisplay = chosenOffer
-    ? getOfferPriceDisplay(chosenOffer.priceAmount, commerce)
-    : { primaryText: '1 500 FCFA', secondaryText: '' };
+    : chosenOffer?.priceAmount ?? 0;
+  const normalPriceDisplay = getOfferPriceDisplay(chosenOffer?.priceAmount ?? 0, commerce);
   const priceDisplay = getOfferPriceDisplay(effectivePriceAmount, commerce);
   const hasPromoDiscount = Boolean(
     activeOfferQuote && activeOfferQuote.appliedPriceAmount < activeOfferQuote.normalPriceAmount
   );
   const isPackSelected = Boolean(
-    chosenOffer &&
-      (resolveOfferKind(chosenOffer) === 'pack' || chosenOffer.includeCoverLetter)
+    (chosenOffer && isPackWithCoverLetter(chosenOffer)) ||
+      activeSavedCvDoc?.includedCoverLetterUnlocked
+  );
+  const isFullPackSelected = Boolean(
+    (chosenOffer && isFullPackOffer(chosenOffer)) || activeSavedCvDoc?.interviewUnlocked
   );
 
   const progressPercent = Math.round(((stepIndex + 1) / STEP_TITLES.length) * 100);
@@ -2005,6 +2012,32 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         </div>
                       )}
 
+                      {isFullPackSelected && (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-emerald-900">
+                              Pack complet débloqué — Entretien & Adaptations inclus
+                            </p>
+                            <p className="text-[11px] text-emerald-800 mt-0.5 leading-relaxed">
+                              Votre fiche de préparation à l’entretien ({interviewSettings.includedEvaluations} évaluations
+                              de réponses) et vos {activeSavedCvDoc?.adaptationsRemaining ?? adaptationSettings.includedAdaptations}{' '}
+                              adaptations à une offre sont prêtes.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowAiSuite(true);
+                              setAiTab('interview');
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-bold text-[#C9A24D] shrink-0"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            Préparer l’entretien
+                          </button>
+                        </div>
+                      )}
+
                       {/* Community Invitation on Unlocked CV Page */}
                       <div className="rounded-xl border border-[#C9A24D]/45 bg-[#0F172A] text-white p-3.5 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
@@ -2038,7 +2071,13 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                         <div className="space-y-2">
                           {fallbackOfferList.map((offer) => {
                             const active = offer.id === chosenOffer?.id;
-                            const isPack = resolveOfferKind(offer) === 'pack';
+                            const fullPack = isFullPackOffer(offer);
+                            const badgeLabel = getOfferBadgeLabel(offer);
+                            const offerSavings = computePackSavings(
+                              offers.length > 0 ? offers : fallbackOfferList,
+                              offer,
+                              interviewSettings
+                            );
                             const offerQuote =
                               promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
                                 ? promoQuote.offerPrices[offer.id]
@@ -2064,6 +2103,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                 className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-all duration-200 min-h-[56px] ${
                                   active
                                     ? 'border-[#C9A24D] bg-[#C9A24D]/12 ring-1 ring-[#C9A24D]/40'
+                                    : fullPack
+                                    ? 'border-[#C9A24D]/60 bg-[#FFFDF7] hover:border-[#C9A24D]'
                                     : 'border-slate-200 hover:border-slate-300'
                                 }`}
                               >
@@ -2072,9 +2113,15 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                     <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
                                       {offer.title}
                                     </p>
-                                    {isPack && packSavings > 0 && (
+                                    {badgeLabel && (
+                                      <span className="inline-flex items-center gap-1 rounded-md bg-[#0F172A] px-1.5 py-0.5 text-[10px] font-bold text-[#E2C275]">
+                                        <Sparkles className="w-2.5 h-2.5" />
+                                        {badgeLabel}
+                                      </span>
+                                    )}
+                                    {offerSavings > 0 && (
                                       <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 font-mono-tabular">
-                                        Économisez {formatCurrencyAmount(packSavings, commerce.primaryCurrency)}
+                                        Économisez {formatCurrencyAmount(offerSavings, commerce.primaryCurrency)}
                                       </span>
                                     )}
                                   </div>
@@ -2104,6 +2151,27 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           })}
                         </div>
                       </div>
+
+                      {isFullPackSelected && (
+                        <div className="rounded-xl border border-[#C9A24D]/60 bg-[#FFFDF7] p-3.5 space-y-1.5">
+                          <p className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
+                            <Sparkles className="w-3.5 h-3.5 text-[#9A7420]" />
+                            Inclus dans votre Pack complet (débloqués ensemble après paiement) :
+                          </p>
+                          <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] text-[#334155]">
+                            <li>• CV sans filigrane (PDF & Word)</li>
+                            <li>• Lettre de motivation (PDF & Word)</li>
+                            <li>
+                              • Fiche entretien + {interviewSettings.includedEvaluations} évaluations
+                              de réponses
+                            </li>
+                            <li>
+                              • {adaptationSettings.includedAdaptations} adaptations à une offre
+                              d’emploi
+                            </li>
+                          </ul>
+                        </div>
+                      )}
 
                       {isPackSelected && (
                         <div className="rounded-xl border border-[#C9A24D]/40 bg-[#FFFDF7] p-3.5 space-y-2">

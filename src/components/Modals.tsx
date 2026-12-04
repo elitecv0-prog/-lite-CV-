@@ -10,6 +10,7 @@ import {
   RotateCcw,
   Share2,
   Smartphone,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,12 +25,19 @@ import {
 } from '../lib/auth';
 import { APP_VERSION } from '../lib/appVersion';
 import { fileToBase64 } from '../lib/exportCv';
-import { getOfferPriceDisplay, computePackSavings, formatCurrencyAmount, resolveOfferKind } from '../lib/pricing';
+import {
+  getOfferPriceDisplay,
+  computePackSavings,
+  formatCurrencyAmount,
+  getOfferBadgeLabel,
+  isFullPackOffer,
+} from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired } from '../lib/privateLinks';
 import {
   CommerceSettings,
   CvData,
   HomeSettings,
+  InterviewSettings,
   OfferItem,
   PrivateLinkDoc,
   PromoQuoteResult,
@@ -42,16 +50,17 @@ export const PricingModal: React.FC<{
   open: boolean;
   offers: OfferItem[];
   commerce: CommerceSettings;
+  interviewSettings?: InterviewSettings;
   promoQuote?: PromoQuoteResult | null;
   onClose: () => void;
   onChooseOffer: (offer: OfferItem) => void;
-}> = ({ open, offers, commerce, promoQuote, onClose, onChooseOffer }) => {
+}> = ({ open, offers, commerce, interviewSettings, promoQuote, onClose, onChooseOffer }) => {
   if (!open) return null;
   const activeOffers = offers.filter((o) => o.active);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+      <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div>
             <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
@@ -78,8 +87,9 @@ export const PricingModal: React.FC<{
 
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
           {activeOffers.map((offer) => {
-            const kind = resolveOfferKind(offer);
-            const packSavings = kind === 'pack' ? computePackSavings(activeOffers, offer) : 0;
+            const fullPack = isFullPackOffer(offer);
+            const badgeLabel = getOfferBadgeLabel(offer);
+            const packSavings = computePackSavings(activeOffers, offer, interviewSettings);
             const offerPromo =
               promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
                 ? promoQuote.offerPrices[offer.id]
@@ -93,16 +103,26 @@ export const PricingModal: React.FC<{
             return (
               <div
                 key={offer.id}
-                className="rounded-xl border border-slate-200/90 hover:border-[#C9A24D]/70 p-5 flex flex-col justify-between bg-[#F8FAFC]/80 shadow-xs transition-all duration-200"
+                className={`rounded-xl border p-5 flex flex-col justify-between transition-all duration-200 ${
+                  fullPack
+                    ? 'border-[#C9A24D] ring-1 ring-[#C9A24D]/45 bg-gradient-to-b from-[#FFFDF7] to-[#F8FAFC] shadow-md'
+                    : 'border-slate-200/90 hover:border-[#C9A24D]/70 bg-[#F8FAFC]/80 shadow-xs'
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
+                      {badgeLabel && (
+                        <span className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-[#0F172A] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#E2C275]">
+                          <Sparkles className="w-3 h-3" />
+                          {badgeLabel}
+                        </span>
+                      )}
                       <h3 className="text-base font-bold text-[#0F172A] font-display">
                         {offer.title}
                       </h3>
                       {packSavings > 0 && (
-                        <p className="mt-1 text-xs font-bold text-emerald-700 font-mono-tabular">
+                        <p className="mt-1 inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-700 font-mono-tabular">
                           Économisez {formatCurrencyAmount(packSavings, commerce.primaryCurrency)}
                         </p>
                       )}
@@ -143,7 +163,11 @@ export const PricingModal: React.FC<{
                     onChooseOffer(offer);
                     onClose();
                   }}
-                  className="mt-5 w-full rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px]"
+                  className={`mt-5 w-full rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold shadow-sm active:scale-[0.98] transition-all duration-200 min-h-[44px] ${
+                    fullPack
+                      ? 'bg-[#0F172A] hover:bg-[#1E293B] text-[#C9A24D]'
+                      : 'bg-[#C9A24D] hover:bg-[#B8903D] text-[#0F172A]'
+                  }`}
                 >
                   Choisir cette offre
                 </button>

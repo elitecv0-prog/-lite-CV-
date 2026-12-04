@@ -107,7 +107,7 @@ export interface HomeSettings {
   updatedAt?: unknown;
 }
 
-export type OfferKind = 'cv' | 'cover_letter' | 'pack' | 'other';
+export type OfferKind = 'cv' | 'cover_letter' | 'pack' | 'full_pack' | 'other';
 
 export type CoverLetterLayout =
   | 'classic'
@@ -125,6 +125,9 @@ export interface OfferItem {
   active: boolean;
   includeWord: boolean;
   includeCoverLetter: boolean;
+  includeInterviewPrep?: boolean;
+  includeAdaptations?: boolean;
+  badgeLabel?: string;
   offerKind?: OfferKind;
   sortOrder: number;
 }
@@ -170,6 +173,8 @@ export interface UserCvDoc {
   rechargeRequestedAt?: unknown;
   userEmail?: string;
   countedInStats?: boolean;
+  includedCoverLetterUnlocked?: boolean;
+  interviewUnlocked?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -181,6 +186,7 @@ export interface PrivateLinkDoc {
   status: 'locked' | 'unlocked';
   templateId: string;
   accentColor: string;
+  offerId?: string;
   offerLabel?: string;
   priceLabel?: string;
   cvData: CvData;
@@ -203,6 +209,8 @@ export interface PrivateLinkDoc {
   replacedByToken?: string;
   replacedFromToken?: string;
   countedInStats?: boolean;
+  includedCoverLetterUnlocked?: boolean;
+  interviewUnlocked?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

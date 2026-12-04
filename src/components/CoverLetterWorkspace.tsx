@@ -21,7 +21,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { ACCENT_PALETTE } from '../data/templates';
+import { ACCENT_PALETTE, DEFAULT_OFFERS } from '../data/templates';
 import {
   buildEmptyCoverLetterForm,
   downloadCoverLetterAsPdf,
@@ -81,23 +81,16 @@ export const CoverLetterWorkspace: React.FC<CoverLetterWorkspaceProps> = ({
   onOpenAuth,
 }) => {
   const standaloneOffer = useMemo(() => {
-    return (
+    const found =
       offers.find((o) => resolveOfferKind(o) === 'cover_letter' && o.active !== false) ||
-      offers.find((o) => resolveOfferKind(o) === 'cover_letter') || {
-        id: 'offer-lettre-seule',
-        title: 'Lettre de motivation seule',
-        description: 'Lettre de motivation professionnelle en PDF et Word.',
-        priceLabel: '1 000 FCFA',
-        priceAmount: 1000,
-        features: [],
-        active: true,
-        includeWord: true,
-        includeCoverLetter: true,
-        offerKind: 'cover_letter' as const,
-        sortOrder: 1,
-      }
-    );
-  }, [offers]);
+      offers.find((o) => resolveOfferKind(o) === 'cover_letter') ||
+      DEFAULT_OFFERS.find((o) => resolveOfferKind(o) === 'cover_letter') ||
+      DEFAULT_OFFERS[0];
+    return {
+      ...found,
+      priceLabel: found.priceLabel || formatCurrencyAmount(found.priceAmount, commerce.primaryCurrency),
+    };
+  }, [offers, commerce.primaryCurrency]);
 
   const [letterId, setLetterId] = useState<string>(() => {
     if (initialLetterId && initialLetterId.trim()) return initialLetterId.trim();

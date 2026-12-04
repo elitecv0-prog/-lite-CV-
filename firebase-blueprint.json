@@ -44,7 +44,10 @@
         "active": { "type": "boolean" },
         "includeWord": { "type": "boolean" },
         "includeCoverLetter": { "type": "boolean" },
-        "offerKind": { "type": "string", "enum": ["cv", "cover_letter", "pack", "other"] },
+        "includeInterviewPrep": { "type": "boolean" },
+        "includeAdaptations": { "type": "boolean" },
+        "badgeLabel": { "type": "string", "maxLength": 40 },
+        "offerKind": { "type": "string", "enum": ["cv", "cover_letter", "pack", "full_pack", "other"] },
         "sortOrder": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -155,6 +158,8 @@
         "rechargeRequestedAt": { "type": "string", "format": "date-time" },
         "userEmail": { "type": "string", "maxLength": 180 },
         "countedInStats": { "type": "boolean" },
+        "includedCoverLetterUnlocked": { "type": "boolean" },
+        "interviewUnlocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -171,6 +176,7 @@
         "status": { "type": "string", "enum": ["locked", "unlocked"] },
         "templateId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "accentColor": { "type": "string", "maxLength": 20 },
+        "offerId": { "type": "string", "maxLength": 64 },
         "offerLabel": { "type": "string", "maxLength": 80 },
         "priceLabel": { "type": "string", "maxLength": 40 },
         "cvData": { "type": "object" },
@@ -193,6 +199,8 @@
         "replacedByToken": { "type": "string", "maxLength": 128 },
         "replacedFromToken": { "type": "string", "maxLength": 128 },
         "countedInStats": { "type": "boolean" },
+        "includedCoverLetterUnlocked": { "type": "boolean" },
+        "interviewUnlocked": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

@@ -59,7 +59,9 @@ import {
 import {
   buildWhatsAppUrl,
   formatCurrencyAmount,
-  resolveOfferKind,
+  getDefaultCvOffer,
+  isFullPackOffer,
+  isPackWithCoverLetter,
 } from '../lib/pricing';
 import {
   isPrivateLinkInvalidOrExpired,
@@ -569,14 +571,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     }
   };
 
+  const normalizedOfferLabel = (linkDoc.offerLabel || '').trim().toLowerCase();
   const matchedOffer =
-    offers.find(
-      (o) =>
-        o.title.trim().toLowerCase() === (linkDoc.offerLabel || '').trim().toLowerCase()
-    ) ||
-    ((linkDoc.offerLabel || '').toLowerCase().includes('pack')
-      ? offers.find((o) => resolveOfferKind(o) === 'pack')
-      : offers.find((o) => resolveOfferKind(o) === 'cv')) ||
+    (linkDoc.offerId ? offers.find((o) => o.id === linkDoc.offerId) : undefined) ||
+    offers.find((o) => o.title.trim().toLowerCase() === normalizedOfferLabel) ||
+    (normalizedOfferLabel.includes('complet')
+      ? offers.find((o) => isFullPackOffer(o))
+      : normalizedOfferLabel.includes('pack')
+      ? offers.find((o) => isPackWithCoverLetter(o) && !isFullPackOffer(o)) ||
+        offers.find((o) => isPackWithCoverLetter(o))
+      : getDefaultCvOffer(offers)) ||
     offers[0];
 
   const activeOfferQuote =
@@ -758,7 +762,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   };
 
   const hasPackOrCoverLetter = Boolean(
-    draftCoverLetter.trim() || (linkDoc.offerLabel || '').toLowerCase().includes('pack')
+    draftCoverLetter.trim() ||
+      linkDoc.includedCoverLetterUnlocked ||
+      (matchedOffer && isPackWithCoverLetter(matchedOffer)) ||
+      normalizedOfferLabel.includes('pack')
+  );
+  const hasFullPackUnlocked = Boolean(
+    isUnlocked &&
+      (linkDoc.interviewUnlocked ||
+        (matchedOffer && isFullPackOffer(matchedOffer)) ||
+        normalizedOfferLabel.includes('complet'))
   );
 
   const quotaView = {
@@ -1194,6 +1207,40 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                         </button>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {hasFullPackUnlocked && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-emerald-900">
+                        Pack complet débloqué — Entretien & Adaptations inclus
+                      </p>
+                      <p className="text-[11px] text-emerald-800 mt-0.5 leading-relaxed">
+                        Votre fiche de préparation à l’entretien avec{' '}
+                        {interviewSettings?.includedEvaluations ?? 5} évaluations de réponses et vos{' '}
+                        {quotaView.adaptationsRemaining} adaptations incluses sont actives.
+                      </p>
+                    </div>
+                    {user && onOpenClientSpace ? (
+                      <button
+                        type="button"
+                        onClick={onOpenClientSpace}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-bold text-[#C9A24D] shrink-0"
+                      >
+                        <LayoutDashboard className="w-3.5 h-3.5" />
+                        Préparer l’entretien
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAccount('register')}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2 text-xs font-bold text-[#C9A24D] shrink-0"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        Ouvrir mon espace
+                      </button>
+                    )}
                   </div>
                 )}
 

@@ -138,6 +138,8 @@ type UnifiedClientCv =
       rechargesUsed: number;
       unlimitedAdaptations: boolean;
       rechargeRequested: boolean;
+      includedCoverLetterUnlocked: boolean;
+      interviewUnlocked: boolean;
       updatedAtMs: number;
       raw: UserCvDoc;
     }
@@ -155,6 +157,8 @@ type UnifiedClientCv =
       rechargesUsed: number;
       unlimitedAdaptations: boolean;
       rechargeRequested: boolean;
+      includedCoverLetterUnlocked: boolean;
+      interviewUnlocked: boolean;
       updatedAtMs: number;
       raw: PrivateLinkDoc;
     };
@@ -287,6 +291,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
           rechargesUsed: typeof cvDoc.rechargesUsed === 'number' ? cvDoc.rechargesUsed : 0,
           unlimitedAdaptations: Boolean(cvDoc.unlimitedAdaptations),
           rechargeRequested: Boolean(cvDoc.rechargeRequested),
+          includedCoverLetterUnlocked: Boolean(cvDoc.includedCoverLetterUnlocked),
+          interviewUnlocked: Boolean(cvDoc.interviewUnlocked),
           updatedAtMs: parseTimestampMs(cvDoc.updatedAt) || parseTimestampMs(cvDoc.createdAt) || 0,
           raw: cvDoc,
         };
@@ -308,6 +314,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
         rechargesUsed: typeof link.rechargesUsed === 'number' ? link.rechargesUsed : 0,
         unlimitedAdaptations: Boolean(link.unlimitedAdaptations),
         rechargeRequested: Boolean(link.rechargeRequested),
+        includedCoverLetterUnlocked: Boolean(link.includedCoverLetterUnlocked),
+        interviewUnlocked: Boolean(link.interviewUnlocked),
         updatedAtMs: parseTimestampMs(link.updatedAt) || parseTimestampMs(link.createdAt) || 0,
         raw: link,
       })),
@@ -1152,6 +1160,23 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                           <span className="rounded-md bg-[#F8FAFC] border border-slate-200 px-2 py-0.5 font-medium">
                             {item.kind === 'privateLink' ? 'Lien privé permanent' : 'CV compte'}
                           </span>
+                          {unlocked && item.includedCoverLetterUnlocked && (
+                            <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-semibold text-emerald-800">
+                              Lettre incluse
+                            </span>
+                          )}
+                          {unlocked && item.interviewUnlocked && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInterviewCvKey(`${item.kind}:${item.id}`);
+                                setActiveTab('interview');
+                              }}
+                              className="rounded-md bg-[#0F172A] px-2 py-0.5 font-semibold text-[#C9A24D] hover:bg-[#1E293B]"
+                            >
+                              Entretien ({interviewSettings.includedEvaluations} éval.)
+                            </button>
+                          )}
                           <span>
                             {item.unlimitedAdaptations
                               ? 'Adaptations illimitées'

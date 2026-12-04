@@ -91,7 +91,11 @@ import {
   buildWhatsAppUrl,
   computePackSavings,
   formatCurrencyAmount,
+  getDefaultCvOffer,
+  getOfferBadgeLabel,
   getOfferPriceDisplay,
+  isFullPackOffer,
+  isPackWithCoverLetter,
   isValidPromoCodeFormat,
   normalizePromoCode,
   resolveOfferKind,
@@ -207,10 +211,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   // New Private Link Form
+  const defaultCvOffer = getDefaultCvOffer(offers);
   const [clientName, setClientName] = useState('');
   const [cvTitle, setCvTitle] = useState('');
-  const [offerLabel, setOfferLabel] = useState('CV PDF + Word');
-  const [priceLabel, setPriceLabel] = useState('2 500 FCFA');
+  const [selectedLinkOfferId, setSelectedLinkOfferId] = useState<string>(
+    defaultCvOffer?.id || ''
+  );
+  const [offerLabel, setOfferLabel] = useState<string>(defaultCvOffer?.title || 'CV seul');
+  const [priceLabel, setPriceLabel] = useState<string>(() =>
+    formatCurrencyAmount(defaultCvOffer?.priceAmount ?? 0, commerce.primaryCurrency)
+  );
+  const linkOfferTouchedRef = useRef(false);
   const [tplId, setTplId] = useState(templates[0]?.id || 'tpl-01');
   const [accentColor, setAccentColor] = useState('#1D4ED8');
   const [pdfFile, setPdfFile] = useState<File | null>(null);
@@ -228,11 +239,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
   const [offerTitle, setOfferTitle] = useState('');
   const [offerDesc, setOfferDesc] = useState('');
-  const [offerPriceAmount, setOfferPriceAmount] = useState<number>(1500);
+  const [offerPriceAmount, setOfferPriceAmount] = useState<number>(
+    defaultCvOffer?.priceAmount ?? 0
+  );
   const [offerKindInput, setOfferKindInput] = useState<OfferKind>('cv');
   const [offerFeatures, setOfferFeatures] = useState('');
   const [offerIncludeWord, setOfferIncludeWord] = useState(true);
   const [offerIncludeLetter, setOfferIncludeLetter] = useState(false);
+  const [offerIncludeInterview, setOfferIncludeInterview] = useState(false);
+  const [offerIncludeAdaptations, setOfferIncludeAdaptations] = useState(true);
+  const [offerBadgeLabel, setOfferBadgeLabel] = useState('');
   const [savingOffer, setSavingOffer] = useState(false);
   const [resettingOffers, setResettingOffers] = useState(false);
 
@@ -391,6 +407,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       interviewSettings?.evaluationsPerRecharge ?? DEFAULT_INTERVIEW_SETTINGS.evaluationsPerRecharge
     );
   }, [interviewSettings]);
+
+  useEffect(() => {
+    if (linkOfferTouchedRef.current) return;
+    const picked =
+      (selectedLinkOfferId ? offers.find((o) => o.id === selectedLinkOfferId) : undefined) ||
+      getDefaultCvOffer(offers);
+    if (picked) {
+      setSelectedLinkOfferId(picked.id);
+      setOfferLabel(picked.title);
+      setPriceLabel(formatCurrencyAmount(picked.priceAmount, commerce.primaryCurrency));
+    }
+  }, [offers, commerce.primaryCurrency, selectedLinkOfferId]);
 
   // Verify single admin identity (client + server-side ID token check)
   useEffect(() => {
@@ -915,6 +943,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         : null;
 
       // Create main privateLinks/{token} document
+      const fallbackLinkOffer =
+        (selectedLinkOfferId ? offers.find((o) => o.id === selectedLinkOfferId) : undefined) ||
+        getDefaultCvOffer(offers);
       await setDoc(doc(db, 'privateLinks', token), {
         token,
         clientName: clientName.trim(),
@@ -922,8 +953,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         status: 'locked',
         templateId: tplId,
         accentColor,
-        offerLabel: offerLabel.trim() || 'CV Professionnel',
-        priceLabel: priceLabel.trim() || formatCurrencyAmount(2500, commerce.primaryCurrency),
+        ...(selectedLinkOfferId ? { offerId: selectedLinkOfferId } : {}),
+        offerLabel: offerLabel.trim() || fallbackLinkOffer?.title || 'CV seul',
+        priceLabel:
+          priceLabel.trim() ||
+          formatCurrencyAmount(fallbackLinkOffer?.priceAmount ?? 0, commerce.primaryCurrency),
         cvData: sanitizeCvForFirestore(parsedCv),
         hasPdfFile: Boolean(finalPdfFile),
         hasWordFile: Boolean(finalWordFile),
@@ -994,12 +1028,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return (found?.name || templateId || 'Modèle Elite CV').slice(0, 100);
   };
 
+  const resolveOfferForUnlock = (offerId?: string, label?: string): OfferItem | undefined => {
+    const allPool = [...offers, ...DEFAULT_OFFERS];
+    if (offerId) {
+      const byId = allPool.find((o) => o.id === offerId);
+      if (byId) return byId;
+    }
+    const clean = (label || '').trim().toLowerCase();
+    if (clean) {
+      const exact = allPool.find((o) => o.title.trim().toLowerCase() === clean);
+      if (exact) return exact;
+      if (clean.includes('complet')) {
+        return allPool.find((o) => isFullPackOffer(o));
+      }
+      if (clean.includes('pack')) {
+        return (
+          allPool.find((o) => isPackWithCoverLetter(o) && !isFullPackOffer(o)) ||
+          allPool.find((o) => isPackWithCoverLetter(o))
+        );
+      }
+    }
+    return undefined;
+  };
+
   const unlockCvAtomically = async (params: {
     sourceType: 'privateLink' | 'userCv';
     sourceId: string;
     clientName: string;
     clientEmail: string;
     templateId: string;
+    offerId?: string;
+    offerLabel?: string;
+    userId?: string;
   }) => {
     const colName = params.sourceType === 'privateLink' ? 'privateLinks' : 'userCvs';
     const prefix = params.sourceType === 'privateLink' ? 'pl_' : 'ucv_';
@@ -1013,6 +1073,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const clientRef = doc(db, 'clients', clientDocId);
     const statsRef = doc(db, 'stats', 'public');
 
+    let unlockedFullPack = false;
+    let resolvedOwnerUid = params.userId || '';
+
     await runTransaction(db, async (tx) => {
       const [targetSnap, clientSnap, statsSnap] = await Promise.all([
         tx.get(targetRef),
@@ -1020,12 +1083,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         tx.get(statsRef),
       ]);
 
+      const targetData = targetSnap.exists() ? (targetSnap.data() as Record<string, unknown>) : {};
       const alreadyCounted =
-        Boolean(targetSnap.data()?.countedInStats) || clientSnap.exists();
+        Boolean(targetData?.countedInStats) || clientSnap.exists();
+
+      const effectiveOfferId =
+        params.offerId || (typeof targetData?.offerId === 'string' ? targetData.offerId : '');
+      const effectiveOfferLabel =
+        params.offerLabel ||
+        (typeof targetData?.offerLabel === 'string' ? targetData.offerLabel : '');
+      const matchedOffer = resolveOfferForUnlock(effectiveOfferId, effectiveOfferLabel);
+      const cleanLabelLower = effectiveOfferLabel.toLowerCase();
+
+      const unlockCoverLetter =
+        Boolean(matchedOffer && isPackWithCoverLetter(matchedOffer)) ||
+        cleanLabelLower.includes('pack');
+      const unlockInterview =
+        Boolean(matchedOffer && isFullPackOffer(matchedOffer)) ||
+        cleanLabelLower.includes('complet');
+      unlockedFullPack = unlockInterview;
+
+      if (!resolvedOwnerUid) {
+        resolvedOwnerUid =
+          typeof targetData?.userId === 'string'
+            ? targetData.userId
+            : typeof targetData?.ownerUid === 'string'
+            ? targetData.ownerUid
+            : '';
+      }
+
+      const includedAdaptCount = Math.max(
+        0,
+        Math.round(
+          adaptationSettings?.includedAdaptations ??
+            DEFAULT_ADAPTATION_SETTINGS.includedAdaptations
+        )
+      );
+      const currentAdaptRemaining =
+        typeof targetData?.adaptationsRemaining === 'number'
+          ? targetData.adaptationsRemaining
+          : includedAdaptCount;
+      const shouldEnsureAdaptations = matchedOffer ? matchedOffer.includeAdaptations !== false : true;
 
       tx.update(targetRef, {
         status: 'unlocked',
         countedInStats: true,
+        ...(effectiveOfferId ? { offerId: effectiveOfferId } : {}),
+        ...(shouldEnsureAdaptations
+          ? { adaptationsRemaining: Math.max(currentAdaptRemaining, includedAdaptCount) }
+          : {}),
+        ...(unlockCoverLetter ? { includedCoverLetterUnlocked: true } : {}),
+        ...(unlockInterview ? { interviewUnlocked: true } : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -1061,6 +1169,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         });
       }
     });
+
+    // When Pack complet is unlocked, also guarantee included interview evaluations on linked interview sessions
+    if (unlockedFullPack) {
+      const targetEvalQuota = Math.max(
+        1,
+        Math.round(
+          interviewSettings?.includedEvaluations ??
+            DEFAULT_INTERVIEW_SETTINGS.includedEvaluations
+        )
+      );
+      const matchingSessions = interviewSessionsList.filter(
+        (sess) =>
+          sess.cvId === params.sourceId ||
+          (resolvedOwnerUid && sess.userId === resolvedOwnerUid && !sess.cvId)
+      );
+      await Promise.all(
+        matchingSessions.map(async (sess) => {
+          const curRemaining =
+            typeof sess.evaluationsRemaining === 'number' ? sess.evaluationsRemaining : 0;
+          if (!sess.unlimitedEvaluations && curRemaining < targetEvalQuota && sess.userId) {
+            await updateDoc(doc(db, 'users', sess.userId, 'interviewSessions', sess.id), {
+              evaluationsRemaining: targetEvalQuota,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        })
+      );
+    }
   };
 
   const handleToggleLock = async (link: PrivateLinkDoc) => {
@@ -1073,6 +1209,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           clientName: link.clientName || link.cvData?.fullName || link.title || 'Client',
           clientEmail: link.cvData?.email || '',
           templateId: link.templateId,
+          offerId: link.offerId,
+          offerLabel: link.offerLabel,
+          userId: link.ownerUid,
         });
       } else {
         await updateDoc(doc(db, 'privateLinks', link.token), {
@@ -1250,6 +1389,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           clientName: cvDoc.cvData?.fullName || cvDoc.title || 'Client',
           clientEmail: cvDoc.cvData?.email || cvDoc.userEmail || '',
           templateId: cvDoc.templateId,
+          offerId: cvDoc.offerId,
+          userId: cvDoc.userId,
         });
       } else {
         await updateDoc(doc(db, 'userCvs', cvDoc.id), {
@@ -1355,6 +1496,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const id = editingOfferId || `offer-${Date.now()}`;
       const numAmount = Math.max(0, Number(offerPriceAmount) || 0);
       const formattedLabel = formatCurrencyAmount(numAmount, commerce.primaryCurrency);
+      const isPackType = offerKindInput === 'pack' || offerKindInput === 'full_pack';
       await setDoc(doc(db, 'offers', id), {
         title: offerTitle.trim(),
         description: offerDesc.trim(),
@@ -1367,7 +1509,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           .slice(0, 8),
         active: true,
         includeWord: offerIncludeWord,
-        includeCoverLetter: offerIncludeLetter || offerKindInput === 'cover_letter' || offerKindInput === 'pack',
+        includeCoverLetter:
+          offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
+        includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+        includeAdaptations:
+          offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+        ...(offerBadgeLabel.trim() ? { badgeLabel: offerBadgeLabel.trim() } : {}),
         offerKind: offerKindInput,
         sortOrder: editingOfferId
           ? offers.find((o) => o.id === editingOfferId)?.sortOrder || offers.length + 1
@@ -1377,9 +1524,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setEditingOfferId(null);
       setOfferTitle('');
       setOfferDesc('');
-      setOfferPriceAmount(1500);
+      setOfferPriceAmount(getDefaultCvOffer(offers)?.priceAmount ?? 0);
       setOfferKindInput('cv');
       setOfferFeatures('');
+      setOfferIncludeWord(true);
+      setOfferIncludeLetter(false);
+      setOfferIncludeInterview(false);
+      setOfferIncludeAdaptations(true);
+      setOfferBadgeLabel('');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'offers');
     } finally {
@@ -1408,6 +1560,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             active: true,
             includeWord: o.includeWord,
             includeCoverLetter: o.includeCoverLetter,
+            includeInterviewPrep: Boolean(o.includeInterviewPrep),
+            includeAdaptations: Boolean(o.includeAdaptations),
+            ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
             offerKind: o.offerKind || resolveOfferKind(o),
             sortOrder: o.sortOrder,
             updatedAt: serverTimestamp(),
@@ -1585,7 +1740,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         updatedAt: serverTimestamp(),
       });
 
-      if (ord.targetType === 'coverLetter' || ord.coverLetterId) {
+      if (ord.coverLetterId) {
+        await updateDoc(doc(db, 'coverLetters', ord.coverLetterId), {
+          status: 'unlocked',
+          unlockedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      if (ord.targetType === 'coverLetter') {
         const lid = ord.coverLetterId || ord.cvId;
         if (lid) {
           await updateDoc(doc(db, 'coverLetters', lid), {
@@ -1603,6 +1766,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             clientName: matchedLink.clientName || ord.clientName || 'Client',
             clientEmail: matchedLink.cvData?.email || ord.userEmail || '',
             templateId: matchedLink.templateId,
+            offerId: ord.offerId || matchedLink.offerId,
+            offerLabel: ord.offerTitle || matchedLink.offerLabel,
+            userId: matchedLink.ownerUid || ord.userId,
           });
         }
       } else if (ord.targetType === 'userCv' && ord.cvId) {
@@ -1614,6 +1780,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             clientName: matchedCv.cvData?.fullName || ord.clientName || matchedCv.title || 'Client',
             clientEmail: matchedCv.cvData?.email || matchedCv.userEmail || ord.userEmail || '',
             templateId: matchedCv.templateId,
+            offerId: ord.offerId || matchedCv.offerId,
+            offerLabel: ord.offerTitle,
+            userId: matchedCv.userId || ord.userId,
           });
         }
       }
@@ -2391,13 +2560,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Formule tarifaire (préremplit l’offre et le tarif)
+                </label>
+                <select
+                  value={selectedLinkOfferId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    linkOfferTouchedRef.current = true;
+                    setSelectedLinkOfferId(nextId);
+                    const picked = offers.find((o) => o.id === nextId);
+                    if (picked) {
+                      setOfferLabel(picked.title);
+                      setPriceLabel(
+                        formatCurrencyAmount(picked.priceAmount, commerce.primaryCurrency)
+                      );
+                    }
+                  }}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  {offers
+                    .filter((o) => o.active)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.title} — {formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)}
+                      </option>
+                    ))}
+                  <option value="">Personnalisée (saisie libre)</option>
+                </select>
+              </div>
+
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Offre</label>
                   <input
                     type="text"
                     value={offerLabel}
-                    onChange={(e) => setOfferLabel(e.target.value)}
+                    onChange={(e) => {
+                      linkOfferTouchedRef.current = true;
+                      setOfferLabel(e.target.value);
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   />
                 </div>
@@ -2406,7 +2609,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     type="text"
                     value={priceLabel}
-                    onChange={(e) => setPriceLabel(e.target.value)}
+                    onChange={(e) => {
+                      linkOfferTouchedRef.current = true;
+                      setPriceLabel(e.target.value);
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                   />
                 </div>
@@ -4558,12 +4764,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </label>
                 <select
                   value={offerKindInput}
-                  onChange={(e) => setOfferKindInput(e.target.value as OfferKind)}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as OfferKind;
+                    setOfferKindInput(nextKind);
+                    if (nextKind === 'full_pack') {
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(true);
+                      setOfferIncludeInterview(true);
+                      setOfferIncludeAdaptations(true);
+                      if (!offerBadgeLabel.trim()) setOfferBadgeLabel('Le plus complet');
+                    } else if (nextKind === 'pack') {
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(true);
+                      setOfferIncludeInterview(false);
+                      setOfferIncludeAdaptations(true);
+                    } else if (nextKind === 'cv') {
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(false);
+                      setOfferIncludeInterview(false);
+                      setOfferIncludeAdaptations(true);
+                    } else if (nextKind === 'cover_letter') {
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(true);
+                      setOfferIncludeInterview(false);
+                      setOfferIncludeAdaptations(false);
+                    }
+                  }}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
                 >
                   <option value="cover_letter">Lettre de motivation seule</option>
                   <option value="cv">CV seul</option>
                   <option value="pack">Pack CV + lettre de motivation</option>
+                  <option value="full_pack">
+                    Pack complet (CV + Lettre + Entretien + Adaptations)
+                  </option>
                   <option value="other">Autre offre (entretien, recharge...)</option>
                 </select>
               </div>
@@ -4576,7 +4810,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="number"
                     min={0}
                     required
-                    placeholder="Ex: 1500"
+                    placeholder={`Ex: ${defaultCvOffer?.priceAmount ?? 0}`}
                     value={offerPriceAmount}
                     onChange={(e) => setOfferPriceAmount(Number(e.target.value))}
                     className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
@@ -4586,6 +4820,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </span>
                 </div>
               </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Étiquette de mise en avant (facultative)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ex: Le plus complet"
+                  value={offerBadgeLabel}
+                  onChange={(e) => setOfferBadgeLabel(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
               <textarea
                 rows={3}
                 placeholder="Avantages inclus (un par ligne)"
@@ -4593,7 +4839,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onChange={(e) => setOfferFeatures(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
-              <div className="flex items-center gap-4 text-xs">
+              <div className="grid grid-cols-2 gap-2 text-xs">
                 <label className="flex items-center gap-1.5">
                   <input
                     type="checkbox"
@@ -4608,7 +4854,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     checked={offerIncludeLetter}
                     onChange={(e) => setOfferIncludeLetter(e.target.checked)}
                   />
-                  Lettre de motivation incluse
+                  Lettre incluse
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={offerIncludeInterview}
+                    onChange={(e) => setOfferIncludeInterview(e.target.checked)}
+                  />
+                  Entretien inclus
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={offerIncludeAdaptations}
+                    onChange={(e) => setOfferIncludeAdaptations(e.target.checked)}
+                  />
+                  Adaptations incluses
                 </label>
               </div>
               <div className="flex gap-2">
@@ -4626,9 +4888,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setEditingOfferId(null);
                       setOfferTitle('');
                       setOfferDesc('');
-                      setOfferPriceAmount(1500);
+                      setOfferPriceAmount(defaultCvOffer?.priceAmount ?? 0);
                       setOfferKindInput('cv');
                       setOfferFeatures('');
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(false);
+                      setOfferIncludeInterview(false);
+                      setOfferIncludeAdaptations(true);
+                      setOfferBadgeLabel('');
                     }}
                     className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
                   >
@@ -4639,40 +4906,73 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </form>
 
             <div className="lg:col-span-7 space-y-3">
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <p className="font-bold text-slate-900">
-                    Économie automatique du Pack :{' '}
-                    <span className="font-mono-tabular text-emerald-700">
-                      {formatCurrencyAmount(computePackSavings(offers), commerce.primaryCurrency)}
-                    </span>
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Calculée : (Prix CV + Prix Lettre) − Prix Pack
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleResetDefaultOffers()}
-                  disabled={resettingOffers}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${resettingOffers ? 'animate-spin' : ''}`} />
-                  Rétablir les 3 offres par défaut (1 000 / 1 500 / 2 000)
-                </button>
-              </div>
+              {(() => {
+                const simplePackOffer = offers.find((o) => resolveOfferKind(o) === 'pack');
+                const fullPackOffer = offers.find((o) => isFullPackOffer(o));
+                const simplePackSavings = simplePackOffer
+                  ? computePackSavings(offers, simplePackOffer, interviewSettings)
+                  : computePackSavings(offers, undefined, interviewSettings);
+                const fullPackSavings = fullPackOffer
+                  ? computePackSavings(offers, fullPackOffer, interviewSettings)
+                  : 0;
+                const resetPricesSummary = DEFAULT_OFFERS.map((o) =>
+                  formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)
+                ).join(' / ');
+                return (
+                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="space-y-0.5">
+                      <p className="font-bold text-slate-900">
+                        Économie Pack CV + lettre :{' '}
+                        <span className="font-mono-tabular text-emerald-700">
+                          {formatCurrencyAmount(simplePackSavings, commerce.primaryCurrency)}
+                        </span>
+                        {fullPackOffer && (
+                          <>
+                            {' · '}Pack complet :{' '}
+                            <span className="font-mono-tabular text-emerald-700">
+                              {formatCurrencyAmount(fullPackSavings, commerce.primaryCurrency)}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        Calculée automatiquement : valeur des éléments séparés − prix du pack
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleResetDefaultOffers()}
+                      disabled={resettingOffers}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${resettingOffers ? 'animate-spin' : ''}`} />
+                      Rétablir les {DEFAULT_OFFERS.length} offres par défaut ({resetPricesSummary})
+                    </button>
+                  </div>
+                );
+              })()}
 
               {offers.map((o) => {
                 const disp = getOfferPriceDisplay(o.priceAmount, commerce);
                 const kind = resolveOfferKind(o);
+                const fullPack = isFullPackOffer(o);
+                const badge = getOfferBadgeLabel(o);
+                const savings = computePackSavings(offers, o, interviewSettings);
                 return (
                   <div
                     key={o.id}
-                    className="rounded-2xl bg-white border border-slate-200 p-4 flex items-center justify-between gap-3"
+                    className={`rounded-2xl bg-white border p-4 flex items-center justify-between gap-3 ${
+                      fullPack ? 'border-[#C9A24D] ring-1 ring-[#C9A24D]/35' : 'border-slate-200'
+                    }`}
                   >
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-bold text-slate-900">{o.title}</p>
+                        {badge && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#0F172A] text-[#E2C275]">
+                            {badge}
+                          </span>
+                        )}
                         <span className="text-xs font-bold text-blue-700 font-mono-tabular">
                           {disp.primaryText}
                         </span>
@@ -4681,9 +4981,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             ({disp.secondaryText})
                           </span>
                         )}
+                        {savings > 0 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono-tabular">
+                            Économisez {formatCurrencyAmount(savings, commerce.primaryCurrency)}
+                          </span>
+                        )}
                         <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
                           {kind === 'cover_letter'
                             ? 'Lettre seule'
+                            : kind === 'full_pack'
+                            ? 'Pack complet'
                             : kind === 'pack'
                             ? 'Pack'
                             : kind === 'cv'
@@ -4706,14 +5013,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          const resolvedKind = resolveOfferKind(o);
                           setEditingOfferId(o.id);
                           setOfferTitle(o.title);
                           setOfferDesc(o.description);
                           setOfferPriceAmount(o.priceAmount);
-                          setOfferKindInput(resolveOfferKind(o));
+                          setOfferKindInput(resolvedKind);
                           setOfferFeatures(o.features.join('\n'));
                           setOfferIncludeWord(o.includeWord);
                           setOfferIncludeLetter(o.includeCoverLetter);
+                          setOfferIncludeInterview(
+                            Boolean(o.includeInterviewPrep) || resolvedKind === 'full_pack'
+                          );
+                          setOfferIncludeAdaptations(
+                            o.includeAdaptations !== undefined
+                              ? o.includeAdaptations
+                              : resolvedKind === 'cv' ||
+                                resolvedKind === 'pack' ||
+                                resolvedKind === 'full_pack'
+                          );
+                          setOfferBadgeLabel(o.badgeLabel || '');
                         }}
                         className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                       >

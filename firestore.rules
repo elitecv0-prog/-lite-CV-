@@ -152,7 +152,7 @@ service cloud.firestore {
 
     function isValidOffer(data) {
       return data.keys().hasAll(['title', 'priceLabel', 'priceAmount', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'offerKind', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'includeInterviewPrep', 'includeAdaptations', 'badgeLabel', 'offerKind', 'sortOrder', 'updatedAt'])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
@@ -161,7 +161,10 @@ service cloud.firestore {
         && data.active is bool
         && (!('includeWord' in data) || data.includeWord is bool)
         && (!('includeCoverLetter' in data) || data.includeCoverLetter is bool)
-        && (!('offerKind' in data) || data.offerKind in ['cv', 'cover_letter', 'pack', 'other'])
+        && (!('includeInterviewPrep' in data) || data.includeInterviewPrep is bool)
+        && (!('includeAdaptations' in data) || data.includeAdaptations is bool)
+        && (!('badgeLabel' in data) || (data.badgeLabel is string && data.badgeLabel.size() <= 40))
+        && (!('offerKind' in data) || data.offerKind in ['cv', 'cover_letter', 'pack', 'full_pack', 'other'])
         && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
         && data.updatedAt == request.time;
     }
@@ -198,7 +201,7 @@ service cloud.firestore {
           'userId', 'title', 'templateId', 'accentColor', 'status', 'offerId',
           'cvData', 'coverLetter', 'coverLetterLayout', 'atsScore',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
-          'userEmail', 'countedInStats',
+          'userEmail', 'countedInStats', 'includedCoverLetterUnlocked', 'interviewUnlocked',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
@@ -218,6 +221,8 @@ service cloud.firestore {
         && (!('rechargeRequestedAt' in data) || data.rechargeRequestedAt is timestamp)
         && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
         && (!('countedInStats' in data) || data.countedInStats is bool)
+        && (!('includedCoverLetterUnlocked' in data) || data.includedCoverLetterUnlocked is bool)
+        && (!('interviewUnlocked' in data) || data.interviewUnlocked is bool)
         && data.updatedAt == request.time;
     }
 
@@ -225,10 +230,11 @@ service cloud.firestore {
       return data.keys().hasAll(['token', 'clientName', 'title', 'status', 'templateId', 'accentColor', 'cvData', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'token', 'clientName', 'title', 'status', 'templateId', 'accentColor',
-          'offerLabel', 'priceLabel', 'cvData', 'coverLetter', 'coverLetterLayout',
+          'offerId', 'offerLabel', 'priceLabel', 'cvData', 'coverLetter', 'coverLetterLayout',
           'hasPdfFile', 'hasWordFile', 'pdfFileName', 'wordFileName', 'ownerUid', 'clientEditedAt',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
           'revoked', 'revokedAt', 'expiresAt', 'replacedByToken', 'replacedFromToken', 'countedInStats',
+          'includedCoverLetterUnlocked', 'interviewUnlocked',
           'createdAt', 'updatedAt'
         ])
         && isValidPrivateToken(data.token)
@@ -238,6 +244,7 @@ service cloud.firestore {
         && data.status in ['locked', 'unlocked']
         && isValidId(data.templateId)
         && data.accentColor is string && data.accentColor.size() >= 4 && data.accentColor.size() <= 20
+        && (!('offerId' in data) || data.offerId == null || (data.offerId is string && data.offerId.size() <= 64))
         && (!('offerLabel' in data) || data.offerLabel == null || (data.offerLabel is string && data.offerLabel.size() <= 80))
         && (!('priceLabel' in data) || data.priceLabel == null || (data.priceLabel is string && data.priceLabel.size() <= 40))
         && data.cvData is map
@@ -260,6 +267,8 @@ service cloud.firestore {
         && (!('replacedByToken' in data) || data.replacedByToken == null || (data.replacedByToken is string && data.replacedByToken.size() <= 128))
         && (!('replacedFromToken' in data) || data.replacedFromToken == null || (data.replacedFromToken is string && data.replacedFromToken.size() <= 128))
         && (!('countedInStats' in data) || data.countedInStats is bool)
+        && (!('includedCoverLetterUnlocked' in data) || data.includedCoverLetterUnlocked is bool)
+        && (!('interviewUnlocked' in data) || data.interviewUnlocked is bool)
         && data.updatedAt == request.time;
     }
 

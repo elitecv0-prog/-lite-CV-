@@ -472,9 +472,15 @@ export default function App() {
       collection(db, 'offers'),
       (snap) => {
         if (!snap.empty) {
-          const list = snap.docs
-            .map((d) => ({ ...(d.data() as Omit<OfferItem, 'id'>), id: d.id }))
-            .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+          const list = snap.docs.map((d) => ({
+            ...(d.data() as Omit<OfferItem, 'id'>),
+            id: d.id,
+          }));
+          const defaultFullPack = DEFAULT_OFFERS.find((o) => o.id === 'offer-pack-complet');
+          if (defaultFullPack && !list.some((o) => o.id === defaultFullPack.id)) {
+            list.push(defaultFullPack);
+          }
+          list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
           setOffers(list);
         }
       },
@@ -1501,6 +1507,7 @@ export default function App() {
           open={pricingOpen}
           offers={offers}
           commerce={commerceSettings}
+          interviewSettings={interviewSettings}
           promoQuote={promoQuote}
           onClose={() => setPricingOpen(false)}
           onChooseOffer={(offer) => {

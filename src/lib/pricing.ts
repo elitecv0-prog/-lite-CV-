@@ -1,4 +1,10 @@
-import { CommerceSettings, CurrencyCode, OfferItem, OfferKind } from '../types/cv';
+import type {
+  CommerceSettings,
+  CurrencyCode,
+  InterviewSettings,
+  OfferItem,
+  OfferKind,
+} from '../types/cv';
 
 export function formatCurrencyAmount(amount: number, currency: CurrencyCode): string {
   const safeAmount = Number.isFinite(amount) ? amount : 0;
@@ -68,29 +74,109 @@ export function buildWhatsAppUrl(rawPhone: string, message: string): string {
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
-export function resolveOfferKind(offer: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter'>): OfferKind {
+export function resolveOfferKind(
+  offer: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'>
+): OfferKind {
   if (offer.offerKind) return offer.offerKind;
   const t = (offer.title || '').toLowerCase();
   const id = (offer.id || '').toLowerCase();
-  if (id.includes('lettre-seule') || (t.includes('lettre') && !t.includes('cv') && !t.includes('pack'))) {
+  if (
+    id.includes('pack-complet') ||
+    t.includes('pack complet') ||
+    (offer.includeInterviewPrep && offer.includeCoverLetter)
+  ) {
+    return 'full_pack';
+  }
+  if (
+    id.includes('lettre-seule') ||
+    (t.includes('lettre') && !t.includes('cv') && !t.includes('pack'))
+  ) {
     return 'cover_letter';
   }
   if (offer.includeCoverLetter || t.includes('pack') || (t.includes('cv') && t.includes('lettre'))) {
     return 'pack';
   }
-  if (t.includes('entretien') || t.includes('recharge') || id.includes('entretien') || id.includes('recharge')) {
+  if (
+    t.includes('entretien') ||
+    t.includes('recharge') ||
+    id.includes('entretien') ||
+    id.includes('recharge')
+  ) {
     return 'other';
   }
   return 'cv';
 }
 
-export function computePackSavings(offers: OfferItem[], targetPackOffer?: OfferItem): number {
-  const cvOffer = offers.find((o) => resolveOfferKind(o) === 'cv');
-  const letterOffer = offers.find((o) => resolveOfferKind(o) === 'cover_letter');
-  const packOffer = targetPackOffer || offers.find((o) => resolveOfferKind(o) === 'pack');
+export function isPackWithCoverLetter(
+  offer?: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'> | null
+): boolean {
+  if (!offer) return false;
+  const kind = resolveOfferKind(offer);
+  return kind === 'pack' || kind === 'full_pack' || Boolean(offer.includeCoverLetter);
+}
+
+export function isFullPackOffer(
+  offer?: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'> | null
+): boolean {
+  if (!offer) return false;
+  return resolveOfferKind(offer) === 'full_pack' || Boolean(offer.includeInterviewPrep);
+}
+
+export function getOfferBadgeLabel(offer: OfferItem): string {
+  if (typeof offer.badgeLabel === 'string' && offer.badgeLabel.trim()) {
+    return offer.badgeLabel.trim();
+  }
+  if (resolveOfferKind(offer) === 'full_pack') {
+    return 'Le plus complet';
+  }
+  return '';
+}
+
+export function getDefaultCvOffer(offers: OfferItem[]): OfferItem | undefined {
+  return (
+    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
+    offers.find((o) => resolveOfferKind(o) === 'cv') ||
+    offers.find((o) => o.active !== false) ||
+    offers[0]
+  );
+}
+
+export function computePackSavings(
+  offers: OfferItem[],
+  targetPackOffer?: OfferItem,
+  interviewSettings?: Pick<InterviewSettings, 'rechargePriceAmount'>
+): number {
+  const cvOffer =
+    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
+    offers.find((o) => resolveOfferKind(o) === 'cv');
+  const letterOffer =
+    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cover_letter') ||
+    offers.find((o) => resolveOfferKind(o) === 'cover_letter');
+  const packOffer =
+    targetPackOffer ||
+    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'pack') ||
+    offers.find((o) => resolveOfferKind(o) === 'pack');
+
   if (!cvOffer || !letterOffer || !packOffer) return 0;
-  const savings = Number(cvOffer.priceAmount || 0) + Number(letterOffer.priceAmount || 0) - Number(packOffer.priceAmount || 0);
-  return savings > 0 ? savings : 0;
+
+  const packKind = resolveOfferKind(packOffer);
+  let separateValue = Number(cvOffer.priceAmount || 0) + Number(letterOffer.priceAmount || 0);
+
+  if (packKind === 'full_pack' || packOffer.includeInterviewPrep) {
+    const separateInterviewOffer = offers.find(
+      (o) =>
+        o.active !== false &&
+        resolveOfferKind(o) === 'other' &&
+        (o.title.toLowerCase().includes('entretien') || o.id.toLowerCase().includes('entretien'))
+    );
+    const interviewValue = separateInterviewOffer
+      ? Number(separateInterviewOffer.priceAmount || 0)
+      : Math.max(0, Number(interviewSettings?.rechargePriceAmount ?? 0));
+    separateValue += interviewValue;
+  }
+
+  const savings = separateValue - Number(packOffer.priceAmount || 0);
+  return savings > 0 ? Math.round(savings) : 0;
 }
 
 export function normalizePromoCode(raw: string): string {
@@ -103,4 +189,5 @@ export function normalizePromoCode(raw: string): string {
 export function isValidPromoCodeFormat(code: string): boolean {
   return /^[A-Z0-9_-]{2,40}$/.test(code);
 }
+
 
