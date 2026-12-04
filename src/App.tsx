@@ -53,7 +53,12 @@ import {
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
-import { normalizePromoCode, resolveOfferKind } from './lib/pricing';
+import {
+  isRechargeOffer,
+  mergeMissingDefaultOffers,
+  normalizePromoCode,
+  resolveOfferKind,
+} from './lib/pricing';
 import { sanitizePrivateToken } from './lib/privateLinks';
 import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
 import {
@@ -76,6 +81,7 @@ import {
   InterviewSettings,
   JobAdaptationProposal,
   OfferItem,
+  OffersMetaDoc,
   PaymentOrderDoc,
   PrivateLinkDoc,
   PromoQuoteResult,
@@ -231,7 +237,18 @@ export default function App() {
       return false;
     }
   });
-  const [offers, setOffers] = useState<OfferItem[]>(DEFAULT_OFFERS);
+  const [persistedOffers, setPersistedOffers] = useState<OfferItem[] | null>(null);
+  const [offersMeta, setOffersMeta] = useState<OffersMetaDoc | null>(null);
+  const [offersMetaLoaded, setOffersMetaLoaded] = useState<boolean>(false);
+  const offers: OfferItem[] = useMemo(() => {
+    if (persistedOffers === null || !offersMetaLoaded) {
+      return DEFAULT_OFFERS;
+    }
+    const deletedIds = Array.isArray(offersMeta?.deletedDefaultIds)
+      ? offersMeta.deletedDefaultIds
+      : [];
+    return mergeMissingDefaultOffers(persistedOffers, DEFAULT_OFFERS, deletedIds);
+  }, [persistedOffers, offersMeta, offersMetaLoaded]);
   const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
   const [coverLetters, setCoverLetters] = useState<CoverLetterDoc[]>([]);
@@ -468,21 +485,39 @@ export default function App() {
       () => {}
     );
 
+    const unsubOffersMeta = onSnapshot(
+      doc(db, 'settings', 'offersMeta'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<OffersMetaDoc>;
+          setOffersMeta({
+            deletedDefaultIds: Array.isArray(data.deletedDefaultIds)
+              ? data.deletedDefaultIds.map((id) => String(id || '')).filter(Boolean)
+              : [],
+            seededDefaultsOnce: Boolean(data.seededDefaultsOnce),
+            updatedAt: data.updatedAt,
+          });
+        } else {
+          setOffersMeta({ deletedDefaultIds: [] });
+        }
+        setOffersMetaLoaded(true);
+      },
+      () => {
+        setOffersMeta({ deletedDefaultIds: [] });
+        setOffersMetaLoaded(true);
+      }
+    );
+
     const unsubOffers = onSnapshot(
       collection(db, 'offers'),
       (snap) => {
-        if (!snap.empty) {
-          const list = snap.docs.map((d) => ({
+        const list = snap.docs
+          .map((d) => ({
             ...(d.data() as Omit<OfferItem, 'id'>),
             id: d.id,
-          }));
-          const defaultFullPack = DEFAULT_OFFERS.find((o) => o.id === 'offer-pack-complet');
-          if (defaultFullPack && !list.some((o) => o.id === defaultFullPack.id)) {
-            list.push(defaultFullPack);
-          }
-          list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-          setOffers(list);
-        }
+          }))
+          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+        setPersistedOffers(list);
       },
       () => {}
     );
@@ -547,6 +582,7 @@ export default function App() {
       unsubCommerce();
       unsubAdaptations();
       unsubInterviewSettings();
+      unsubOffersMeta();
       unsubOffers();
       unsubTemplates();
       unsubPublicStats();
@@ -1513,6 +1549,13 @@ export default function App() {
           onChooseOffer={(offer) => {
             if (resolveOfferKind(offer) === 'cover_letter') {
               openCoverLetterRoute();
+            } else if (isRechargeOffer(offer)) {
+              if (user) {
+                openClientSpaceRoute();
+              } else {
+                setAccountModalMode('login');
+                setAccountOpen(true);
+              }
             } else {
               handleOpenTemplate(activeTemplate, offer.id);
             }

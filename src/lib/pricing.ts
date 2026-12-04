@@ -4,7 +4,7 @@ import type {
   InterviewSettings,
   OfferItem,
   OfferKind,
-} from '../types/cv';
+} from '../types/cv.ts';
 
 export function formatCurrencyAmount(amount: number, currency: CurrencyCode): string {
   const safeAmount = Number.isFinite(amount) ? amount : 0;
@@ -74,6 +74,96 @@ export function buildWhatsAppUrl(rawPhone: string, message: string): string {
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
+export const CANONICAL_TO_LEGACY_OFFER_IDS: Record<string, string[]> = {
+  lettre_seule: ['offer-lettre-seule'],
+  cv_seul: ['offer-cv-seul'],
+  pack_cv_lettre: ['offer-pack-cv-lettre'],
+  pack_complet: ['offer-pack-complet'],
+  recharge_adaptations: [],
+  recharge_evaluations: [],
+};
+
+export const LEGACY_TO_CANONICAL_OFFER_ID: Record<string, string> = {
+  'offer-lettre-seule': 'lettre_seule',
+  'offer-cv-seul': 'cv_seul',
+  'offer-pack-cv-lettre': 'pack_cv_lettre',
+  'offer-pack-complet': 'pack_complet',
+};
+
+export function getEquivalentOfferIds(offerId: string): string[] {
+  const clean = String(offerId || '').trim();
+  if (!clean) return [];
+  const canonical = LEGACY_TO_CANONICAL_OFFER_ID[clean] || clean;
+  const legacies = CANONICAL_TO_LEGACY_OFFER_IDS[canonical] || [];
+  return Array.from(new Set([clean, canonical, ...legacies]));
+}
+
+export function findOfferByIdOrAlias(offers: OfferItem[], offerId?: string): OfferItem | undefined {
+  if (!offerId) return undefined;
+  const exact = offers.find((o) => o.id === offerId);
+  if (exact) return exact;
+  const equivalents = getEquivalentOfferIds(offerId);
+  return offers.find((o) => equivalents.includes(o.id));
+}
+
+export function isOfferArchived(offer?: Pick<OfferItem, 'archived'> | null): boolean {
+  return Boolean(offer?.archived);
+}
+
+export function isClientVisibleOffer(
+  offer?: Pick<OfferItem, 'active' | 'archived'> | null
+): boolean {
+  return Boolean(offer && offer.active !== false && !offer.archived);
+}
+
+export function isRechargeOffer(
+  offer?: Pick<OfferItem, 'id' | 'title' | 'offerKind'> | null
+): boolean {
+  if (!offer) return false;
+  const id = (offer.id || '').toLowerCase();
+  const title = (offer.title || '').toLowerCase();
+  return (
+    id === 'recharge_adaptations' ||
+    id === 'recharge_evaluations' ||
+    id.includes('recharge') ||
+    title.includes('recharge')
+  );
+}
+
+export function mergeMissingDefaultOffers(
+  persistedOffers: OfferItem[],
+  defaultOffers: OfferItem[],
+  deletedDefaultIds: string[] = []
+): OfferItem[] {
+  const deletedSet = new Set<string>();
+  deletedDefaultIds.forEach((raw) => {
+    getEquivalentOfferIds(raw).forEach((eq) => deletedSet.add(eq));
+  });
+
+  const existingIds = new Set(persistedOffers.map((o) => o.id));
+  const missingDefaults = defaultOffers.filter((def) => {
+    const equiv = getEquivalentOfferIds(def.id);
+    if (equiv.some((id) => existingIds.has(id))) return false;
+    if (equiv.some((id) => deletedSet.has(id))) return false;
+    return true;
+  });
+
+  const merged = [...persistedOffers, ...missingDefaults];
+  merged.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+  return merged;
+}
+
+export function getMissingDefaultOffersForRecovery(
+  persistedOffers: OfferItem[],
+  defaultOffers: OfferItem[]
+): OfferItem[] {
+  const existingIds = new Set(persistedOffers.map((o) => o.id));
+  return defaultOffers.filter((def) => {
+    const equiv = getEquivalentOfferIds(def.id);
+    return !equiv.some((id) => existingIds.has(id));
+  });
+}
+
 export function resolveOfferKind(
   offer: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'>
 ): OfferKind {
@@ -82,6 +172,7 @@ export function resolveOfferKind(
   const id = (offer.id || '').toLowerCase();
   if (
     id.includes('pack-complet') ||
+    id.includes('pack_complet') ||
     t.includes('pack complet') ||
     (offer.includeInterviewPrep && offer.includeCoverLetter)
   ) {
@@ -89,6 +180,7 @@ export function resolveOfferKind(
   }
   if (
     id.includes('lettre-seule') ||
+    id.includes('lettre_seule') ||
     (t.includes('lettre') && !t.includes('cv') && !t.includes('pack'))
   ) {
     return 'cover_letter';
@@ -100,7 +192,8 @@ export function resolveOfferKind(
     t.includes('entretien') ||
     t.includes('recharge') ||
     id.includes('entretien') ||
-    id.includes('recharge')
+    id.includes('recharge') ||
+    id.includes('evaluation')
   ) {
     return 'other';
   }
@@ -119,7 +212,7 @@ export function isFullPackOffer(
   offer?: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'> | null
 ): boolean {
   if (!offer) return false;
-  return resolveOfferKind(offer) === 'full_pack' || Boolean(offer.includeInterviewPrep);
+  return resolveOfferKind(offer) === 'full_pack' || (Boolean(offer.includeInterviewPrep) && Boolean(offer.includeCoverLetter));
 }
 
 export function getOfferBadgeLabel(offer: OfferItem): string {
@@ -133,10 +226,13 @@ export function getOfferBadgeLabel(offer: OfferItem): string {
 }
 
 export function getDefaultCvOffer(offers: OfferItem[]): OfferItem | undefined {
+  const nonArchived = offers.filter((o) => !o.archived);
   return (
-    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
-    offers.find((o) => resolveOfferKind(o) === 'cv') ||
-    offers.find((o) => o.active !== false) ||
+    nonArchived.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
+    nonArchived.find((o) => resolveOfferKind(o) === 'cv') ||
+    nonArchived.find((o) => o.active !== false && !isRechargeOffer(o) && resolveOfferKind(o) !== 'cover_letter') ||
+    nonArchived.find((o) => o.active !== false) ||
+    nonArchived[0] ||
     offers[0]
   );
 }
@@ -146,28 +242,32 @@ export function computePackSavings(
   targetPackOffer?: OfferItem,
   interviewSettings?: Pick<InterviewSettings, 'rechargePriceAmount'>
 ): number {
+  const visiblePool = offers.filter((o) => !o.archived);
   const cvOffer =
-    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
-    offers.find((o) => resolveOfferKind(o) === 'cv');
+    visiblePool.find((o) => o.active !== false && resolveOfferKind(o) === 'cv') ||
+    visiblePool.find((o) => resolveOfferKind(o) === 'cv');
   const letterOffer =
-    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'cover_letter') ||
-    offers.find((o) => resolveOfferKind(o) === 'cover_letter');
+    visiblePool.find((o) => o.active !== false && resolveOfferKind(o) === 'cover_letter') ||
+    visiblePool.find((o) => resolveOfferKind(o) === 'cover_letter');
   const packOffer =
     targetPackOffer ||
-    offers.find((o) => o.active !== false && resolveOfferKind(o) === 'pack') ||
-    offers.find((o) => resolveOfferKind(o) === 'pack');
+    visiblePool.find((o) => o.active !== false && resolveOfferKind(o) === 'pack') ||
+    visiblePool.find((o) => resolveOfferKind(o) === 'pack');
 
   if (!cvOffer || !letterOffer || !packOffer) return 0;
 
   const packKind = resolveOfferKind(packOffer);
   let separateValue = Number(cvOffer.priceAmount || 0) + Number(letterOffer.priceAmount || 0);
 
-  if (packKind === 'full_pack' || packOffer.includeInterviewPrep) {
-    const separateInterviewOffer = offers.find(
+  if (packKind === 'full_pack' || (packOffer.includeInterviewPrep && packOffer.includeCoverLetter)) {
+    const separateInterviewOffer = visiblePool.find(
       (o) =>
         o.active !== false &&
         resolveOfferKind(o) === 'other' &&
-        (o.title.toLowerCase().includes('entretien') || o.id.toLowerCase().includes('entretien'))
+        (o.id === 'recharge_evaluations' ||
+          o.title.toLowerCase().includes('entretien') ||
+          o.id.toLowerCase().includes('entretien') ||
+          o.id.toLowerCase().includes('evaluation'))
     );
     const interviewValue = separateInterviewOffer
       ? Number(separateInterviewOffer.priceAmount || 0)

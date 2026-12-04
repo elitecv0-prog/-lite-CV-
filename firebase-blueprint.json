@@ -42,6 +42,8 @@
         "priceAmount": { "type": "number" },
         "features": { "type": "array", "description": "Liste des avantages inclus" },
         "active": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "archivedAt": { "type": "string", "format": "date-time" },
         "includeWord": { "type": "boolean" },
         "includeCoverLetter": { "type": "boolean" },
         "includeInterviewPrep": { "type": "boolean" },
@@ -49,9 +51,35 @@
         "badgeLabel": { "type": "string", "maxLength": 40 },
         "offerKind": { "type": "string", "enum": ["cv", "cover_letter", "pack", "full_pack", "other"] },
         "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "priceLabel", "priceAmount", "active", "updatedAt"]
+    },
+    "OffersMeta": {
+      "title": "OffersMeta",
+      "description": "Suivi persistant des offres par défaut initialisées ou volontairement supprimées par l'admin.",
+      "type": "object",
+      "properties": {
+        "deletedDefaultIds": { "type": "array", "description": "Identifiants d'offres volontairement supprimées" },
+        "seededDefaultsOnce": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deletedDefaultIds", "updatedAt"]
+    },
+    "OfferBackup": {
+      "title": "OfferBackup",
+      "description": "Sauvegarde automatique datée des offres avant toute modification groupée.",
+      "type": "object",
+      "properties": {
+        "reason": { "type": "string", "maxLength": 180 },
+        "offerCount": { "type": "number" },
+        "offersSnapshot": { "type": "array", "description": "Instantané complet des offres" },
+        "deletedDefaultIds": { "type": "array" },
+        "createdByEmail": { "type": "string", "maxLength": 180 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reason", "offerCount", "offersSnapshot", "createdAt"]
     },
     "CustomTemplate": {
       "title": "CustomTemplate",
@@ -408,6 +436,10 @@
     "/offers/{offerId}": {
       "schema": { "$ref": "#/entities/Offer" },
       "description": "Offres et tarifs visibles publiquement et gérés par l'admin."
+    },
+    "/offerBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/OfferBackup" },
+      "description": "Sauvegardes automatiques datées des offres accessibles uniquement par l'administrateur."
     },
     "/templates/{templateId}": {
       "schema": { "$ref": "#/entities/CustomTemplate" },

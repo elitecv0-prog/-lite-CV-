@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Ban,
   Calendar,
@@ -21,6 +24,7 @@ import {
   Minus,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Share2,
   ShieldCheck,
@@ -38,9 +42,11 @@ import {
   collection,
   collectionGroup,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -90,8 +96,11 @@ import {
 import {
   buildWhatsAppUrl,
   computePackSavings,
+  findOfferByIdOrAlias,
   formatCurrencyAmount,
   getDefaultCvOffer,
+  getEquivalentOfferIds,
+  getMissingDefaultOffersForRecovery,
   getOfferBadgeLabel,
   getOfferPriceDisplay,
   isFullPackOffer,
@@ -123,8 +132,11 @@ import {
   HomeSettings,
   InterviewSessionDoc,
   InterviewSettings,
+  OfferBackupDoc,
+  OfferBackupSnapshotItem,
   OfferItem,
   OfferKind,
+  OffersMetaDoc,
   PaymentOrderDoc,
   PrivateLinkDoc,
   PromoCodeDoc,
@@ -235,7 +247,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [offscreenPdfCv, setOffscreenPdfCv] = useState<CvData | null>(null);
   const offscreenPdfRef = useRef<HTMLDivElement | null>(null);
 
-  // Offer Form
+  // Offer Form & Safe Persistence State
+  const [persistedOffers, setPersistedOffers] = useState<OfferItem[]>([]);
+  const [persistedOffersLoaded, setPersistedOffersLoaded] = useState(false);
+  const [offersMeta, setOffersMeta] = useState<OffersMetaDoc>({ deletedDefaultIds: [] });
+  const [offerBackups, setOfferBackups] = useState<OfferBackupDoc[]>([]);
+  const [offerFilterMode, setOfferFilterMode] = useState<'current' | 'archived'>('current');
   const [editingOfferId, setEditingOfferId] = useState<string | null>(null);
   const [offerTitle, setOfferTitle] = useState('');
   const [offerDesc, setOfferDesc] = useState('');
@@ -251,6 +268,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [offerBadgeLabel, setOfferBadgeLabel] = useState('');
   const [savingOffer, setSavingOffer] = useState(false);
   const [resettingOffers, setResettingOffers] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [offerNotice, setOfferNotice] = useState('');
+  const [offerErrorMsg, setOfferErrorMsg] = useState('');
+  const [pendingDeleteOffer, setPendingDeleteOffer] = useState<OfferItem | null>(null);
+  const [pendingRestoreBackup, setPendingRestoreBackup] = useState<OfferBackupDoc | null>(null);
+  const autoSeedOffersRef = useRef(false);
 
   // Promo Codes Management State
   const [promoCodesList, setPromoCodesList] = useState<PromoCodeDoc[]>([]);
@@ -408,17 +431,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }, [interviewSettings]);
 
+  const adminOffersList: OfferItem[] = persistedOffersLoaded ? persistedOffers : offers;
+
   useEffect(() => {
     if (linkOfferTouchedRef.current) return;
     const picked =
-      (selectedLinkOfferId ? offers.find((o) => o.id === selectedLinkOfferId) : undefined) ||
-      getDefaultCvOffer(offers);
+      (selectedLinkOfferId
+        ? adminOffersList.find((o) => o.id === selectedLinkOfferId && !o.archived)
+        : undefined) || getDefaultCvOffer(adminOffersList);
     if (picked) {
       setSelectedLinkOfferId(picked.id);
       setOfferLabel(picked.title);
       setPriceLabel(formatCurrencyAmount(picked.priceAmount, commerce.primaryCurrency));
     }
-  }, [offers, commerce.primaryCurrency, selectedLinkOfferId]);
+  }, [adminOffersList, commerce.primaryCurrency, selectedLinkOfferId]);
 
   // Verify single admin identity (client + server-side ID token check)
   useEffect(() => {
@@ -455,12 +481,168 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
   }, [user]);
 
-  // Subscribe to privateLinks & client userCvs when verified admin
+  // Subscribe to privateLinks, offers, backups & client userCvs when verified admin
   useEffect(() => {
     if (!isVerifiedAdmin) {
       setPrivateLinks([]);
       setClientCvs([]);
+      setPersistedOffers([]);
+      setPersistedOffersLoaded(false);
+      setOfferBackups([]);
+      autoSeedOffersRef.current = false;
       return;
+    }
+
+    const unsubPersistedOffers = onSnapshot(
+      collection(db, 'offers'),
+      (snap) => {
+        const list: OfferItem[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as Omit<OfferItem, 'id'>),
+            id: d.id,
+          }))
+          .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+        setPersistedOffers(list);
+        setPersistedOffersLoaded(true);
+      },
+      () => {}
+    );
+
+    const unsubOffersMeta = onSnapshot(
+      doc(db, 'settings', 'offersMeta'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<OffersMetaDoc>;
+          setOffersMeta({
+            deletedDefaultIds: Array.isArray(data.deletedDefaultIds)
+              ? data.deletedDefaultIds.map((id) => String(id || '')).filter(Boolean)
+              : [],
+            seededDefaultsOnce: Boolean(data.seededDefaultsOnce),
+            updatedAt: data.updatedAt,
+          });
+        } else {
+          setOffersMeta({ deletedDefaultIds: [], seededDefaultsOnce: false });
+        }
+      },
+      () => {}
+    );
+
+    const unsubOfferBackups = onSnapshot(
+      query(collection(db, 'offerBackups'), orderBy('createdAt', 'desc'), limit(15)),
+      (snap) => {
+        const rows: OfferBackupDoc[] = snap.docs.map((d) => ({
+          ...(d.data() as Omit<OfferBackupDoc, 'id'>),
+          id: d.id,
+        }));
+        setOfferBackups(rows);
+      },
+      () => {}
+    );
+
+    // One-time guarded non-destructive recovery of missing non-deleted canonical offers
+    if (!autoSeedOffersRef.current) {
+      autoSeedOffersRef.current = true;
+      void (async () => {
+        try {
+          const [metaSnap, existingOffersSnap] = await Promise.all([
+            getDoc(doc(db, 'settings', 'offersMeta')),
+            getDocs(collection(db, 'offers')),
+          ]);
+          const metaData = metaSnap.exists() ? (metaSnap.data() as Partial<OffersMetaDoc>) : null;
+          if (metaData?.seededDefaultsOnce) {
+            return;
+          }
+          const deletedSet = new Set<string>();
+          if (Array.isArray(metaData?.deletedDefaultIds)) {
+            metaData.deletedDefaultIds.forEach((raw) => {
+              getEquivalentOfferIds(String(raw || '')).forEach((eq) => deletedSet.add(eq));
+            });
+          }
+          const existingDocs: OfferItem[] = existingOffersSnap.docs.map((d) => ({
+            ...(d.data() as Omit<OfferItem, 'id'>),
+            id: d.id,
+          }));
+          const existingIdSet = new Set(existingDocs.map((o) => o.id));
+          const missingDefaults = DEFAULT_OFFERS.filter((def) => {
+            const equiv = getEquivalentOfferIds(def.id);
+            if (equiv.some((id) => existingIdSet.has(id))) return false;
+            if (equiv.some((id) => deletedSet.has(id))) return false;
+            return true;
+          });
+
+          if (missingDefaults.length > 0 && existingDocs.length > 0) {
+            const backupId = `bkp_${Date.now()}`;
+            await setDoc(doc(db, 'offerBackups', backupId), {
+              reason: 'Sauvegarde automatique avant création des offres manquantes',
+              offerCount: existingDocs.length,
+              offersSnapshot: existingDocs.map((o) => ({
+                id: o.id,
+                title: String(o.title || ''),
+                description: String(o.description || ''),
+                priceLabel: String(o.priceLabel || ''),
+                priceAmount: Number(o.priceAmount || 0),
+                features: Array.isArray(o.features) ? o.features.slice(0, 8) : [],
+                active: o.active !== false,
+                archived: Boolean(o.archived),
+                includeWord: o.includeWord !== false,
+                includeCoverLetter: Boolean(o.includeCoverLetter),
+                includeInterviewPrep: Boolean(o.includeInterviewPrep),
+                includeAdaptations:
+                  typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+                ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
+                offerKind: o.offerKind || resolveOfferKind(o),
+                sortOrder: Number(o.sortOrder || 0),
+              })),
+              deletedDefaultIds: Array.from(deletedSet).slice(0, 50),
+              createdByEmail: user?.email || '',
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          if (missingDefaults.length > 0) {
+            await Promise.all(
+              missingDefaults.map((o) =>
+                setDoc(
+                  doc(db, 'offers', o.id),
+                  {
+                    title: o.title,
+                    description: o.description,
+                    priceLabel: formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency),
+                    priceAmount: o.priceAmount,
+                    features: o.features.slice(0, 8),
+                    active: true,
+                    archived: false,
+                    includeWord: o.includeWord,
+                    includeCoverLetter: o.includeCoverLetter,
+                    includeInterviewPrep: Boolean(o.includeInterviewPrep),
+                    includeAdaptations: Boolean(o.includeAdaptations),
+                    ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
+                    offerKind: o.offerKind || resolveOfferKind(o),
+                    sortOrder: o.sortOrder,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  },
+                  { merge: true }
+                )
+              )
+            );
+          }
+
+          await setDoc(
+            doc(db, 'settings', 'offersMeta'),
+            {
+              deletedDefaultIds: Array.isArray(metaData?.deletedDefaultIds)
+                ? metaData.deletedDefaultIds.slice(0, 50)
+                : [],
+              seededDefaultsOnce: true,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          console.error('[admin-offers-init] Erreur initialisation offres manquantes:', err);
+        }
+      })();
     }
     const unsubLinks = onSnapshot(
       collection(db, 'privateLinks'),
@@ -614,6 +796,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
 
     return () => {
+      unsubPersistedOffers();
+      unsubOffersMeta();
+      unsubOfferBackups();
       unsubLinks();
       unsubCvs();
       unsubPublicStats();
@@ -1029,9 +1214,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const resolveOfferForUnlock = (offerId?: string, label?: string): OfferItem | undefined => {
-    const allPool = [...offers, ...DEFAULT_OFFERS];
+    const allPool = [...adminOffersList, ...DEFAULT_OFFERS];
     if (offerId) {
-      const byId = allPool.find((o) => o.id === offerId);
+      const byId = findOfferByIdOrAlias(allPool, offerId);
       if (byId) return byId;
     }
     const clean = (label || '').trim().toLowerCase();
@@ -1430,12 +1615,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const currentReal = snap.exists()
           ? Math.max(0, Math.floor(Number(snap.data()?.realCvCount) || 0))
           : 0;
-        tx.set(statsRef, {
-          startingCvCount: nextStarting,
-          realCvCount: currentReal,
-          whatsappCommunityUrl: cleanedUrl.slice(0, 500),
-          updatedAt: serverTimestamp(),
-        });
+        tx.set(
+          statsRef,
+          {
+            startingCvCount: nextStarting,
+            realCvCount: currentReal,
+            whatsappCommunityUrl: cleanedUrl.slice(0, 500),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
       });
       setPublicStatsSavedMsg('Compteur et lien communauté enregistrés.');
       setTimeout(() => setPublicStatsSavedMsg(''), 3000);
@@ -1488,43 +1677,177 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const buildOfferSnapshotItem = (o: OfferItem): OfferBackupSnapshotItem => ({
+    id: o.id,
+    title: String(o.title || ''),
+    description: String(o.description || ''),
+    priceLabel: String(
+      o.priceLabel || formatCurrencyAmount(Number(o.priceAmount || 0), commerce.primaryCurrency)
+    ),
+    priceAmount: Math.max(0, Number(o.priceAmount || 0)),
+    features: Array.isArray(o.features) ? o.features.slice(0, 8) : [],
+    active: o.active !== false,
+    archived: Boolean(o.archived),
+    includeWord: o.includeWord !== false,
+    includeCoverLetter: Boolean(o.includeCoverLetter),
+    includeInterviewPrep: Boolean(o.includeInterviewPrep),
+    includeAdaptations:
+      typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+    ...(o.badgeLabel && o.badgeLabel.trim() ? { badgeLabel: o.badgeLabel.trim() } : {}),
+    offerKind: o.offerKind || resolveOfferKind(o),
+    sortOrder: Number(o.sortOrder || 0),
+  });
+
+  const createOffersBackupSnapshot = async (reason: string) => {
+    const [existingSnap, metaSnap] = await Promise.all([
+      getDocs(collection(db, 'offers')),
+      getDoc(doc(db, 'settings', 'offersMeta')),
+    ]);
+    const currentDocs: OfferItem[] = existingSnap.docs
+      .map((d) => ({
+        ...(d.data() as Omit<OfferItem, 'id'>),
+        id: d.id,
+      }))
+      .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    const metaData = metaSnap.exists() ? (metaSnap.data() as Partial<OffersMetaDoc>) : null;
+    const deletedIds = Array.isArray(metaData?.deletedDefaultIds)
+      ? metaData.deletedDefaultIds.map((x) => String(x || '')).filter(Boolean).slice(0, 50)
+      : [];
+    const backupId = `bkp_${Date.now()}`;
+    await setDoc(doc(db, 'offerBackups', backupId), {
+      reason: reason.slice(0, 180),
+      offerCount: currentDocs.length,
+      offersSnapshot: currentDocs.map(buildOfferSnapshotItem),
+      deletedDefaultIds: deletedIds,
+      createdByEmail: user?.email || '',
+      createdAt: serverTimestamp(),
+    });
+    return { backupId, currentDocs, deletedIds };
+  };
+
+  const buildStableCustomOfferId = (title: string, existingIds: Set<string>): string => {
+    const slug = title
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 42);
+    const base = slug || `offre_${Date.now()}`;
+    if (!existingIds.has(base)) return base;
+    return `${base}_${Date.now().toString(36)}`.slice(0, 64);
+  };
+
+  const showOfferNotice = (msg: string) => {
+    setOfferErrorMsg('');
+    setOfferNotice(msg);
+    setTimeout(() => setOfferNotice(''), 4000);
+  };
+
   const handleSaveOffer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!offerTitle.trim()) return;
     setSavingOffer(true);
+    setOfferErrorMsg('');
     try {
-      const id = editingOfferId || `offer-${Date.now()}`;
+      const existingIds = new Set(adminOffersList.map((o) => o.id));
+      const id = editingOfferId || buildStableCustomOfferId(offerTitle.trim(), existingIds);
       const numAmount = Math.max(0, Number(offerPriceAmount) || 0);
       const formattedLabel = formatCurrencyAmount(numAmount, commerce.primaryCurrency);
       const isPackType = offerKindInput === 'pack' || offerKindInput === 'full_pack';
-      await setDoc(doc(db, 'offers', id), {
-        title: offerTitle.trim(),
-        description: offerDesc.trim(),
-        priceLabel: formattedLabel,
-        priceAmount: numAmount,
-        features: offerFeatures
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 8),
-        active: true,
-        includeWord: offerIncludeWord,
-        includeCoverLetter:
-          offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
-        includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
-        includeAdaptations:
-          offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
-        ...(offerBadgeLabel.trim() ? { badgeLabel: offerBadgeLabel.trim() } : {}),
-        offerKind: offerKindInput,
-        sortOrder: editingOfferId
-          ? offers.find((o) => o.id === editingOfferId)?.sortOrder || offers.length + 1
-          : offers.length + 1,
-        updatedAt: serverTimestamp(),
-      });
+      const cleanedTitle = offerTitle.trim().slice(0, 100);
+      const cleanedFeatures = offerFeatures
+        .split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 8);
+      const cleanedBadge = offerBadgeLabel.trim().slice(0, 40);
+
+      if (editingOfferId) {
+        const ref = doc(db, 'offers', id);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          // Targeted single-document partial update: never touches other offers, never alters ID/active/archived/createdAt
+          await updateDoc(ref, {
+            title: cleanedTitle,
+            description: offerDesc.trim().slice(0, 300),
+            priceLabel: formattedLabel,
+            priceAmount: numAmount,
+            features: cleanedFeatures,
+            includeWord: offerIncludeWord,
+            includeCoverLetter:
+              offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
+            includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+            includeAdaptations:
+              offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+            badgeLabel: cleanedBadge ? cleanedBadge : deleteField(),
+            offerKind: offerKindInput,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          const existingOffer = adminOffersList.find((o) => o.id === id);
+          await setDoc(
+            ref,
+            {
+              title: cleanedTitle,
+              description: offerDesc.trim().slice(0, 300),
+              priceLabel: formattedLabel,
+              priceAmount: numAmount,
+              features: cleanedFeatures,
+              active: existingOffer ? existingOffer.active !== false : true,
+              archived: Boolean(existingOffer?.archived),
+              includeWord: offerIncludeWord,
+              includeCoverLetter:
+                offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
+              includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+              includeAdaptations:
+                offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+              ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
+              offerKind: offerKindInput,
+              sortOrder: existingOffer?.sortOrder || adminOffersList.length + 1,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        showOfferNotice(`Offre « ${cleanedTitle} » mise à jour (ID ${id} conservé).`);
+      } else {
+        const maxSort = adminOffersList.reduce(
+          (acc, o) => Math.max(acc, Number(o.sortOrder || 0)),
+          0
+        );
+        await setDoc(
+          doc(db, 'offers', id),
+          {
+            title: cleanedTitle,
+            description: offerDesc.trim().slice(0, 300),
+            priceLabel: formattedLabel,
+            priceAmount: numAmount,
+            features: cleanedFeatures,
+            active: true,
+            archived: false,
+            includeWord: offerIncludeWord,
+            includeCoverLetter:
+              offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
+            includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+            includeAdaptations:
+              offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+            ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
+            offerKind: offerKindInput,
+            sortOrder: Math.min(1000, maxSort + 1),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        showOfferNotice(`Nouvelle offre « ${cleanedTitle} » ajoutée (ID ${id}).`);
+      }
+
       setEditingOfferId(null);
       setOfferTitle('');
       setOfferDesc('');
-      setOfferPriceAmount(getDefaultCvOffer(offers)?.priceAmount ?? 0);
+      setOfferPriceAmount(getDefaultCvOffer(adminOffersList)?.priceAmount ?? 0);
       setOfferKindInput('cv');
       setOfferFeatures('');
       setOfferIncludeWord(true);
@@ -1533,46 +1856,152 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setOfferIncludeAdaptations(true);
       setOfferBadgeLabel('');
     } catch (err) {
+      setOfferErrorMsg('Impossible d’enregistrer cette offre. Vérifiez vos droits administrateur.');
       handleFirestoreError(err, OperationType.WRITE, 'offers');
     } finally {
       setSavingOffer(false);
     }
   };
 
-  const handleResetDefaultOffers = async () => {
+  const handleRecoverMissingDefaultOffers = async () => {
     setResettingOffers(true);
+    setOfferErrorMsg('');
     try {
-      const existingSnap = await getDocs(collection(db, 'offers'));
-      const defaultIds = new Set(DEFAULT_OFFERS.map((o) => o.id));
-      await Promise.all(
-        existingSnap.docs
-          .filter((d) => !defaultIds.has(d.id))
-          .map((d) => deleteDoc(d.ref))
+      const { currentDocs, deletedIds } = await createOffersBackupSnapshot(
+        'Sauvegarde automatique avant récupération des offres manquantes'
       );
+      const missingDefaults = getMissingDefaultOffersForRecovery(currentDocs, DEFAULT_OFFERS);
+      if (missingDefaults.length === 0) {
+        showOfferNotice('Toutes les offres par défaut sont déjà présentes (aucune offre existante modifiée).');
+        return;
+      }
+
       await Promise.all(
-        DEFAULT_OFFERS.map((o) =>
-          setDoc(doc(db, 'offers', o.id), {
-            title: o.title,
-            description: o.description,
-            priceLabel: formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency),
-            priceAmount: o.priceAmount,
-            features: o.features,
-            active: true,
-            includeWord: o.includeWord,
-            includeCoverLetter: o.includeCoverLetter,
-            includeInterviewPrep: Boolean(o.includeInterviewPrep),
-            includeAdaptations: Boolean(o.includeAdaptations),
-            ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
-            offerKind: o.offerKind || resolveOfferKind(o),
-            sortOrder: o.sortOrder,
-            updatedAt: serverTimestamp(),
-          })
+        missingDefaults.map((o) =>
+          setDoc(
+            doc(db, 'offers', o.id),
+            {
+              title: o.title,
+              description: o.description,
+              priceLabel: formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency),
+              priceAmount: o.priceAmount,
+              features: o.features.slice(0, 8),
+              active: true,
+              archived: false,
+              includeWord: o.includeWord,
+              includeCoverLetter: o.includeCoverLetter,
+              includeInterviewPrep: Boolean(o.includeInterviewPrep),
+              includeAdaptations: Boolean(o.includeAdaptations),
+              ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
+              offerKind: o.offerKind || resolveOfferKind(o),
+              sortOrder: o.sortOrder,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          )
         )
       );
+
+      const restoredEquivSet = new Set<string>();
+      missingDefaults.forEach((o) => {
+        getEquivalentOfferIds(o.id).forEach((eq) => restoredEquivSet.add(eq));
+      });
+      const remainingDeleted = deletedIds.filter((id) => !restoredEquivSet.has(id));
+      await setDoc(
+        doc(db, 'settings', 'offersMeta'),
+        {
+          deletedDefaultIds: remainingDeleted.slice(0, 50),
+          seededDefaultsOnce: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      showOfferNotice(
+        `${missingDefaults.length} offre(s) manquante(s) recréée(s). Vos offres existantes n’ont pas été modifiées.`
+      );
     } catch (err) {
+      setOfferErrorMsg('Impossible de recréer les offres manquantes.');
       handleFirestoreError(err, OperationType.WRITE, 'offers');
     } finally {
       setResettingOffers(false);
+    }
+  };
+
+  const handleConfirmRestoreBackup = async () => {
+    if (!pendingRestoreBackup) return;
+    const backupToRestore = pendingRestoreBackup;
+    setRestoringBackup(true);
+    setOfferErrorMsg('');
+    try {
+      const { currentDocs } = await createOffersBackupSnapshot(
+        `Sauvegarde automatique avant restauration (${backupToRestore.reason})`
+      );
+      const snapshotList = Array.isArray(backupToRestore.offersSnapshot)
+        ? backupToRestore.offersSnapshot
+        : [];
+      const snapshotIds = new Set(snapshotList.map((o) => o.id));
+
+      // Remove offers added after this backup snapshot so the backup state is faithfully restored
+      await Promise.all(
+        currentDocs
+          .filter((d) => !snapshotIds.has(d.id))
+          .map((d) => deleteDoc(doc(db, 'offers', d.id)))
+      );
+
+      const currentIdsSet = new Set(currentDocs.map((d) => d.id));
+      await Promise.all(
+        snapshotList.map((o) => {
+          const existsInDb = currentIdsSet.has(o.id);
+          return setDoc(
+            doc(db, 'offers', o.id),
+            {
+              title: String(o.title || ''),
+              description: String(o.description || ''),
+              priceLabel: String(
+                o.priceLabel ||
+                  formatCurrencyAmount(Number(o.priceAmount || 0), commerce.primaryCurrency)
+              ),
+              priceAmount: Math.max(0, Number(o.priceAmount || 0)),
+              features: Array.isArray(o.features) ? o.features.slice(0, 8) : [],
+              active: o.active !== false,
+              archived: Boolean(o.archived),
+              includeWord: o.includeWord !== false,
+              includeCoverLetter: Boolean(o.includeCoverLetter),
+              includeInterviewPrep: Boolean(o.includeInterviewPrep),
+              includeAdaptations:
+                typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+              ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : existsInDb ? { badgeLabel: deleteField() } : {}),
+              offerKind: o.offerKind || resolveOfferKind(o),
+              sortOrder: Number(o.sortOrder || 0),
+              ...(existsInDb ? {} : { createdAt: serverTimestamp() }),
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        })
+      );
+
+      await setDoc(
+        doc(db, 'settings', 'offersMeta'),
+        {
+          deletedDefaultIds: Array.isArray(backupToRestore.deletedDefaultIds)
+            ? backupToRestore.deletedDefaultIds.slice(0, 50)
+            : [],
+          seededDefaultsOnce: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      setPendingRestoreBackup(null);
+      showOfferNotice(`Sauvegarde restaurée (${snapshotList.length} offre(s)).`);
+    } catch (err) {
+      setOfferErrorMsg('Impossible de restaurer cette sauvegarde.');
+      handleFirestoreError(err, OperationType.WRITE, 'offers');
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -1665,21 +2094,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         updatedAt: serverTimestamp(),
       };
 
-      await setDoc(doc(db, 'promoCodes', code), promoPayload);
-      await setDoc(doc(db, 'promoLookups', hmacHex), {
-        hmacHex,
-        code,
-        active: promoActiveInput,
-        startAt: startIso,
-        endAt: endIso,
-        maxTotalUses: maxTotalNum,
-        maxUsesPerClient: maxClientNum,
-        pricingMode: promoPricingMode,
-        fixedOfferPrices,
-        discountValue,
-        applicableOfferIds: appliesList,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(doc(db, 'promoCodes', code), promoPayload, { merge: true });
+      await setDoc(
+        doc(db, 'promoLookups', hmacHex),
+        {
+          hmacHex,
+          code,
+          active: promoActiveInput,
+          startAt: startIso,
+          endAt: endIso,
+          maxTotalUses: maxTotalNum,
+          maxUsesPerClient: maxClientNum,
+          pricingMode: promoPricingMode,
+          fixedOfferPrices,
+          discountValue,
+          applicableOfferIds: appliesList,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
 
       setPromoNotice(`Code ${code} enregistré !`);
       setTimeout(() => setPromoNotice(''), 3000);
@@ -1814,16 +2247,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavingCommerce(true);
     setCommerceSavedMsg('');
     try {
-      await setDoc(doc(db, 'settings', 'commerce'), {
-        primaryCurrency,
-        secondaryCurrencies: secondaryCurrencies.filter((c) => c !== primaryCurrency),
-        fcfaPerEur: Number(fcfaPerEur) > 0 ? Number(fcfaPerEur) : 655.957,
-        fcfaPerUsd: Number(fcfaPerUsd) > 0 ? Number(fcfaPerUsd) : 600,
-        paymentMethodsText: paymentMethodsText.trim(),
-        whatsappNumber: whatsappNumber.trim() || '+229 0154115223',
-        paymentNote: paymentNote.trim(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'settings', 'commerce'),
+        {
+          primaryCurrency,
+          secondaryCurrencies: secondaryCurrencies.filter((c) => c !== primaryCurrency),
+          fcfaPerEur: Number(fcfaPerEur) > 0 ? Number(fcfaPerEur) : 655.957,
+          fcfaPerUsd: Number(fcfaPerUsd) > 0 ? Number(fcfaPerUsd) : 600,
+          paymentMethodsText: paymentMethodsText.trim(),
+          whatsappNumber: whatsappNumber.trim() || '+229 0154115223',
+          paymentNote: paymentNote.trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setCommerceSavedMsg('Devises et moyens de paiement enregistrés');
       setTimeout(() => setCommerceSavedMsg(''), 2500);
     } catch (err) {
@@ -1839,16 +2276,82 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         active: !offer.active,
         updatedAt: serverTimestamp(),
       });
+      showOfferNotice(
+        !offer.active
+          ? `Offre « ${offer.title} » activée.`
+          : `Offre « ${offer.title} » désactivée (masquée aux clients, non supprimée).`
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `offers/${offer.id}`);
     }
   };
 
-  const handleDeleteOffer = async (id: string) => {
+  const handleToggleOfferArchive = async (offer: OfferItem) => {
+    const nextArchived = !offer.archived;
     try {
-      await deleteDoc(doc(db, 'offers', id));
+      await updateDoc(doc(db, 'offers', offer.id), {
+        archived: nextArchived,
+        archivedAt: nextArchived ? serverTimestamp() : null,
+        active: nextArchived ? false : true,
+        updatedAt: serverTimestamp(),
+      });
+      if (nextArchived) {
+        showOfferNotice(`Offre « ${offer.title} » archivée (récupérable à tout moment).`);
+      } else {
+        setOfferFilterMode('current');
+        showOfferNotice(`Offre « ${offer.title} » restaurée depuis les archives.`);
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `offers/${id}`);
+      handleFirestoreError(err, OperationType.UPDATE, `offers/${offer.id}`);
+    }
+  };
+
+  const handleConfirmDeleteOffer = async () => {
+    if (!pendingDeleteOffer) return;
+    const target = pendingDeleteOffer;
+    setOfferErrorMsg('');
+    try {
+      const metaSnap = await getDoc(doc(db, 'settings', 'offersMeta'));
+      const existingDeleted = metaSnap.exists()
+        ? (metaSnap.data() as Partial<OffersMetaDoc>).deletedDefaultIds || []
+        : [];
+      const nextDeleted = Array.from(
+        new Set([
+          ...existingDeleted.map((x) => String(x || '')).filter(Boolean),
+          ...getEquivalentOfferIds(target.id),
+        ])
+      ).slice(0, 50);
+
+      await setDoc(
+        doc(db, 'settings', 'offersMeta'),
+        {
+          deletedDefaultIds: nextDeleted,
+          seededDefaultsOnce: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      await deleteDoc(doc(db, 'offers', target.id));
+
+      if (editingOfferId === target.id) {
+        setEditingOfferId(null);
+        setOfferTitle('');
+        setOfferDesc('');
+        setOfferPriceAmount(getDefaultCvOffer(adminOffersList)?.priceAmount ?? 0);
+        setOfferKindInput('cv');
+        setOfferFeatures('');
+        setOfferIncludeWord(true);
+        setOfferIncludeLetter(false);
+        setOfferIncludeInterview(false);
+        setOfferIncludeAdaptations(true);
+        setOfferBadgeLabel('');
+      }
+      setPendingDeleteOffer(null);
+      showOfferNotice(`Offre « ${target.title} » supprimée.`);
+    } catch (err) {
+      setOfferErrorMsg('Impossible de supprimer cette offre.');
+      handleFirestoreError(err, OperationType.DELETE, `offers/${target.id}`);
     }
   };
 
@@ -1880,18 +2383,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleUpdateTemplateLabel = async (tpl: CvTemplate, nextCategory: TemplateCategory, nextTag: string) => {
     try {
-      await setDoc(doc(db, 'templates', tpl.id), {
-        name: tpl.name,
-        category: nextCategory,
-        tag: nextTag,
-        layout: tpl.layout,
-        accentColor: tpl.accentColor,
-        hasPhoto: tpl.hasPhoto,
-        isAts: tpl.isAts,
-        isCustom: Boolean(tpl.isCustom),
-        active: tpl.active !== false,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'templates', tpl.id),
+        {
+          name: tpl.name,
+          category: nextCategory,
+          tag: nextTag,
+          layout: tpl.layout,
+          accentColor: tpl.accentColor,
+          hasPhoto: tpl.hasPhoto,
+          isAts: tpl.isAts,
+          isCustom: Boolean(tpl.isCustom),
+          active: tpl.active !== false,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `templates/${tpl.id}`);
     }
@@ -1926,15 +2433,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavingHome(true);
     setHomeSavedMsg('');
     try {
-      await setDoc(doc(db, 'settings', 'home'), {
-        heroTitle: heroTitle.trim() || 'Choisis ton CV, remplis, télécharge',
-        heroSubtitle: heroSubtitle.trim(),
-        helpTitle: helpTitle.trim() || 'Aide Elite CV',
-        helpContent: helpContent.trim(),
-        publicAppUrl: customPublicUrl.trim(),
-        slides: slides.slice(0, 6),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'settings', 'home'),
+        {
+          heroTitle: heroTitle.trim() || 'Choisis ton CV, remplis, télécharge',
+          heroSubtitle: heroSubtitle.trim(),
+          helpTitle: helpTitle.trim() || 'Aide Elite CV',
+          helpContent: helpContent.trim(),
+          publicAppUrl: customPublicUrl.trim(),
+          slides: slides.slice(0, 6),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setHomeSavedMsg('Paramètres d’accueil enregistrés');
       setTimeout(() => setHomeSavedMsg(''), 2500);
     } catch (err) {
@@ -1952,12 +2463,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const nextIncluded = Math.max(0, Math.min(100, Math.round(Number(includedAdaptations) || 0)));
       const nextPrice = Math.max(0, Math.min(1000000, Number(rechargePriceAmount) || 0));
       const nextMax = Math.max(0, Math.min(50, Math.round(Number(maxRecharges) || 0)));
-      await setDoc(doc(db, 'settings', 'adaptations'), {
-        includedAdaptations: nextIncluded,
-        rechargePriceAmount: nextPrice,
-        maxRecharges: nextMax,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'settings', 'adaptations'),
+        {
+          includedAdaptations: nextIncluded,
+          rechargePriceAmount: nextPrice,
+          maxRecharges: nextMax,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setAdaptSavedMsg('Réglages enregistrés et appliqués immédiatement.');
       setTimeout(() => setAdaptSavedMsg(''), 3000);
     } catch (err) {
@@ -2111,12 +2626,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         1,
         Math.min(100, Math.round(Number(evaluationsPerRechargeInput) || 1))
       );
-      await setDoc(doc(db, 'settings', 'interview'), {
-        includedEvaluations: nextIncluded,
-        rechargePriceAmount: nextPrice,
-        evaluationsPerRecharge: nextPerRecharge,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'settings', 'interview'),
+        {
+          includedEvaluations: nextIncluded,
+          rechargePriceAmount: nextPrice,
+          evaluationsPerRecharge: nextPerRecharge,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       setInterviewSavedMsg('Réglages des entretiens enregistrés et appliqués immédiatement.');
       setTimeout(() => setInterviewSavedMsg(''), 3000);
     } catch (err) {
@@ -2490,7 +3009,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       : 'Entretiens',
                   icon: MessageSquare,
                 },
-                { id: 'offers', label: `Tarifs (${offers.length})`, icon: Tag },
+                {
+                  id: 'offers',
+                  label: `Tarifs (${adminOffersList.filter((o) => !o.archived).length})`,
+                  icon: Tag,
+                },
                 { id: 'commerce', label: 'Devises & Paiement', icon: Coins },
                 { id: 'templates', label: `Modèles (${templates.length})`, icon: LayoutGrid },
                 { id: 'home', label: 'Accueil & Diaporama', icon: ImageIcon },
@@ -2570,7 +3093,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const nextId = e.target.value;
                     linkOfferTouchedRef.current = true;
                     setSelectedLinkOfferId(nextId);
-                    const picked = offers.find((o) => o.id === nextId);
+                    const picked = adminOffersList.find((o) => o.id === nextId);
                     if (picked) {
                       setOfferLabel(picked.title);
                       setPriceLabel(
@@ -2580,8 +3103,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   }}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800"
                 >
-                  {offers
-                    .filter((o) => o.active)
+                  {adminOffersList
+                    .filter((o) => o.active !== false && !o.archived)
                     .map((o) => (
                       <option key={o.id} value={o.id}>
                         {o.title} — {formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)}
@@ -4422,7 +4945,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-[11px] font-semibold text-slate-700">
                     Saisissez le prix promo pour les offres concernées (laissez vide si non concernée) :
                   </p>
-                  {offers.map((o) => (
+                  {adminOffersList
+                    .filter((o) => !o.archived)
+                    .map((o) => (
                     <div key={o.id} className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium text-slate-800">
                         {o.title} ({formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)})
@@ -4478,7 +5003,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <p className="text-[11px] font-semibold text-slate-700">
                       Offres ciblées (aucune cochée = toutes les offres) :
                     </p>
-                    {offers.map((o) => {
+                    {adminOffersList
+                      .filter((o) => !o.archived)
+                      .map((o) => {
                       const checked = promoAppliesToIds.includes(o.id);
                       return (
                         <label key={o.id} className="flex items-center gap-2 text-xs text-slate-800">
@@ -4737,11 +5264,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onSubmit={handleSaveOffer}
               className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 space-y-3"
             >
-              <h2 className="text-base font-bold text-slate-900 font-display">
-                {editingOfferId ? 'Modifier une offre' : 'Ajouter une offre tarifaire'}
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-slate-900 font-display">
+                  {editingOfferId ? 'Modifier cette offre' : 'Ajouter une offre tarifaire'}
+                </h2>
+                {editingOfferId && (
+                  <span className="text-[11px] font-mono-tabular px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                    ID : {editingOfferId}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-slate-500">
-                Saisissez le prix en devise principale (<strong>{commerce.primaryCurrency}</strong>).
+                {editingOfferId
+                  ? 'La mise à jour modifie uniquement cette offre. Toutes les autres offres restent intactes.'
+                  : `Saisissez le prix en devise principale (${commerce.primaryCurrency}).`}
               </p>
               <input
                 type="text"
@@ -4877,9 +5413,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="submit"
                   disabled={savingOffer}
-                  className="flex-1 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
+                  className="flex-1 rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
                 >
-                  {editingOfferId ? 'Enregistrer les modifications' : 'Ajouter l’offre'}
+                  {savingOffer
+                    ? 'Enregistrement...'
+                    : editingOfferId
+                    ? 'Enregistrer les modifications'
+                    : 'Ajouter l’offre'}
                 </button>
                 {editingOfferId && (
                   <button
@@ -4906,156 +5446,277 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </form>
 
             <div className="lg:col-span-7 space-y-3">
+              {offerNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800">
+                  {offerNotice}
+                </div>
+              )}
+              {offerErrorMsg && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800">
+                  {offerErrorMsg}
+                </div>
+              )}
+
               {(() => {
-                const simplePackOffer = offers.find((o) => resolveOfferKind(o) === 'pack');
-                const fullPackOffer = offers.find((o) => isFullPackOffer(o));
+                const visibleOffers = adminOffersList.filter((o) => !o.archived);
+                const archivedOffers = adminOffersList.filter((o) => Boolean(o.archived));
+                const missingDefaults = getMissingDefaultOffersForRecovery(
+                  adminOffersList,
+                  DEFAULT_OFFERS
+                );
+                const latestBackup = offerBackups[0] || null;
+                const latestBackupMs = latestBackup ? parseTimestampMs(latestBackup.createdAt) : 0;
+                const latestBackupDateText = latestBackupMs
+                  ? new Date(latestBackupMs).toLocaleString('fr-FR', {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })
+                  : 'Date récente';
+
+                const simplePackOffer = visibleOffers.find((o) => resolveOfferKind(o) === 'pack');
+                const fullPackOffer = visibleOffers.find((o) => isFullPackOffer(o));
                 const simplePackSavings = simplePackOffer
-                  ? computePackSavings(offers, simplePackOffer, interviewSettings)
-                  : computePackSavings(offers, undefined, interviewSettings);
+                  ? computePackSavings(visibleOffers, simplePackOffer, interviewSettings)
+                  : computePackSavings(visibleOffers, undefined, interviewSettings);
                 const fullPackSavings = fullPackOffer
-                  ? computePackSavings(offers, fullPackOffer, interviewSettings)
+                  ? computePackSavings(visibleOffers, fullPackOffer, interviewSettings)
                   : 0;
-                const resetPricesSummary = DEFAULT_OFFERS.map((o) =>
-                  formatCurrencyAmount(o.priceAmount, commerce.primaryCurrency)
-                ).join(' / ');
+                const displayedList =
+                  offerFilterMode === 'archived' ? archivedOffers : visibleOffers;
+
                 return (
-                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="space-y-0.5">
-                      <p className="font-bold text-slate-900">
-                        Économie Pack CV + lettre :{' '}
-                        <span className="font-mono-tabular text-emerald-700">
-                          {formatCurrencyAmount(simplePackSavings, commerce.primaryCurrency)}
-                        </span>
-                        {fullPackOffer && (
-                          <>
-                            {' · '}Pack complet :{' '}
+                  <>
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-slate-900">
+                            Économie Pack CV + lettre :{' '}
                             <span className="font-mono-tabular text-emerald-700">
-                              {formatCurrencyAmount(fullPackSavings, commerce.primaryCurrency)}
+                              {formatCurrencyAmount(simplePackSavings, commerce.primaryCurrency)}
                             </span>
-                          </>
-                        )}
-                      </p>
-                      <p className="text-[11px] text-slate-500">
-                        Calculée automatiquement : valeur des éléments séparés − prix du pack
-                      </p>
+                            {fullPackOffer && (
+                              <>
+                                {' · '}Pack complet :{' '}
+                                <span className="font-mono-tabular text-emerald-700">
+                                  {formatCurrencyAmount(fullPackSavings, commerce.primaryCurrency)}
+                                </span>
+                              </>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Calculée automatiquement : valeur des éléments séparés − prix du pack
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {missingDefaults.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRecoverMissingDefaultOffers()}
+                              disabled={resettingOffers}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 px-3 py-1.5 text-xs font-semibold text-blue-800"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${resettingOffers ? 'animate-spin' : ''}`}
+                              />
+                              Recréer uniquement les {missingDefaults.length} offre(s) manquante(s)
+                            </button>
+                          )}
+                          {latestBackup && (
+                            <button
+                              type="button"
+                              onClick={() => setPendingRestoreBackup(latestBackup)}
+                              disabled={restoringBackup}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              Restaurer la dernière sauvegarde
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {latestBackup && (
+                        <p className="text-[11px] text-slate-500 border-t border-slate-200/80 pt-2">
+                          Dernière sauvegarde automatique :{' '}
+                          <span className="font-semibold text-slate-700">{latestBackupDateText}</span>{' '}
+                          ({latestBackup.offerCount} offre(s) · {latestBackup.reason})
+                        </p>
+                      )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleResetDefaultOffers()}
-                      disabled={resettingOffers}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-800"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${resettingOffers ? 'animate-spin' : ''}`} />
-                      Rétablir les {DEFAULT_OFFERS.length} offres par défaut ({resetPricesSummary})
-                    </button>
-                  </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setOfferFilterMode('current')}
+                        className={`rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                          offerFilterMode === 'current'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        Actives & désactivées ({visibleOffers.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOfferFilterMode('archived')}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                          offerFilterMode === 'archived'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Archive className="w-3.5 h-3.5" />
+                        Archivées ({archivedOffers.length})
+                      </button>
+                    </div>
+
+                    {displayedList.length === 0 ? (
+                      <div className="rounded-2xl bg-white border border-slate-200 p-8 text-center text-xs text-slate-500">
+                        {offerFilterMode === 'archived'
+                          ? 'Aucune offre archivée.'
+                          : 'Aucune offre active ou désactivée pour le moment.'}
+                      </div>
+                    ) : (
+                      displayedList.map((o) => {
+                        const disp = getOfferPriceDisplay(o.priceAmount, commerce);
+                        const kind = resolveOfferKind(o);
+                        const fullPack = isFullPackOffer(o);
+                        const badge = getOfferBadgeLabel(o);
+                        const savings = computePackSavings(visibleOffers, o, interviewSettings);
+                        return (
+                          <div
+                            key={o.id}
+                            className={`rounded-2xl bg-white border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                              o.archived
+                                ? 'border-slate-200 bg-slate-50/70'
+                                : fullPack
+                                ? 'border-[#C9A24D] ring-1 ring-[#C9A24D]/35'
+                                : 'border-slate-200'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="text-sm font-bold text-slate-900">{o.title}</p>
+                                {badge && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#0F172A] text-[#E2C275]">
+                                    {badge}
+                                  </span>
+                                )}
+                                <span className="text-xs font-bold text-blue-700 font-mono-tabular">
+                                  {disp.primaryText}
+                                </span>
+                                {disp.secondaryText && (
+                                  <span className="text-[11px] text-slate-500 font-mono-tabular">
+                                    ({disp.secondaryText})
+                                  </span>
+                                )}
+                                {savings > 0 && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono-tabular">
+                                    Économisez{' '}
+                                    {formatCurrencyAmount(savings, commerce.primaryCurrency)}
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                                  {kind === 'cover_letter'
+                                    ? 'Lettre seule'
+                                    : kind === 'full_pack'
+                                    ? 'Pack complet'
+                                    : kind === 'pack'
+                                    ? 'Pack'
+                                    : kind === 'cv'
+                                    ? 'CV'
+                                    : 'Autre'}
+                                </span>
+                                <span className="text-[10px] font-mono-tabular text-slate-400">
+                                  #{o.id}
+                                </span>
+                                <span className="text-xs text-slate-400">·</span>
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    o.archived
+                                      ? 'text-amber-700'
+                                      : o.active
+                                      ? 'text-emerald-700'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {o.archived ? 'Archivée' : o.active ? 'Active' : 'Désactivée'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 mt-0.5">{o.description}</p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const resolvedKind = resolveOfferKind(o);
+                                  setEditingOfferId(o.id);
+                                  setOfferTitle(o.title);
+                                  setOfferDesc(o.description);
+                                  setOfferPriceAmount(o.priceAmount);
+                                  setOfferKindInput(resolvedKind);
+                                  setOfferFeatures((o.features || []).join('\n'));
+                                  setOfferIncludeWord(o.includeWord);
+                                  setOfferIncludeLetter(o.includeCoverLetter);
+                                  setOfferIncludeInterview(
+                                    Boolean(o.includeInterviewPrep) || resolvedKind === 'full_pack'
+                                  );
+                                  setOfferIncludeAdaptations(
+                                    o.includeAdaptations !== undefined
+                                      ? o.includeAdaptations
+                                      : resolvedKind === 'cv' ||
+                                          resolvedKind === 'pack' ||
+                                          resolvedKind === 'full_pack'
+                                  );
+                                  setOfferBadgeLabel(o.badgeLabel || '');
+                                }}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Modifier
+                              </button>
+                              {!o.archived && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleOfferActive(o)}
+                                  className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                >
+                                  {o.active ? 'Désactiver' : 'Activer'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleOfferArchive(o)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                {o.archived ? (
+                                  <>
+                                    <ArchiveRestore className="w-3.5 h-3.5" />
+                                    Restaurer
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="w-3.5 h-3.5" />
+                                    Archiver
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                title="Supprimer définitivement"
+                                onClick={() => setPendingDeleteOffer(o)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
                 );
               })()}
-
-              {offers.map((o) => {
-                const disp = getOfferPriceDisplay(o.priceAmount, commerce);
-                const kind = resolveOfferKind(o);
-                const fullPack = isFullPackOffer(o);
-                const badge = getOfferBadgeLabel(o);
-                const savings = computePackSavings(offers, o, interviewSettings);
-                return (
-                  <div
-                    key={o.id}
-                    className={`rounded-2xl bg-white border p-4 flex items-center justify-between gap-3 ${
-                      fullPack ? 'border-[#C9A24D] ring-1 ring-[#C9A24D]/35' : 'border-slate-200'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-bold text-slate-900">{o.title}</p>
-                        {badge && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#0F172A] text-[#E2C275]">
-                            {badge}
-                          </span>
-                        )}
-                        <span className="text-xs font-bold text-blue-700 font-mono-tabular">
-                          {disp.primaryText}
-                        </span>
-                        {disp.secondaryText && (
-                          <span className="text-[11px] text-slate-500 font-mono-tabular">
-                            ({disp.secondaryText})
-                          </span>
-                        )}
-                        {savings > 0 && (
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono-tabular">
-                            Économisez {formatCurrencyAmount(savings, commerce.primaryCurrency)}
-                          </span>
-                        )}
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
-                          {kind === 'cover_letter'
-                            ? 'Lettre seule'
-                            : kind === 'full_pack'
-                            ? 'Pack complet'
-                            : kind === 'pack'
-                            ? 'Pack'
-                            : kind === 'cv'
-                            ? 'CV'
-                            : 'Autre'}
-                        </span>
-                        <span className="text-xs text-slate-400">·</span>
-                        <span
-                          className={`text-xs font-semibold ${
-                            o.active ? 'text-emerald-700' : 'text-slate-400'
-                          }`}
-                        >
-                          {o.active ? 'Active' : 'Désactivée'}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-0.5">{o.description}</p>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const resolvedKind = resolveOfferKind(o);
-                          setEditingOfferId(o.id);
-                          setOfferTitle(o.title);
-                          setOfferDesc(o.description);
-                          setOfferPriceAmount(o.priceAmount);
-                          setOfferKindInput(resolvedKind);
-                          setOfferFeatures(o.features.join('\n'));
-                          setOfferIncludeWord(o.includeWord);
-                          setOfferIncludeLetter(o.includeCoverLetter);
-                          setOfferIncludeInterview(
-                            Boolean(o.includeInterviewPrep) || resolvedKind === 'full_pack'
-                          );
-                          setOfferIncludeAdaptations(
-                            o.includeAdaptations !== undefined
-                              ? o.includeAdaptations
-                              : resolvedKind === 'cv' ||
-                                resolvedKind === 'pack' ||
-                                resolvedKind === 'full_pack'
-                          );
-                          setOfferBadgeLabel(o.badgeLabel || '');
-                        }}
-                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        Modifier
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleOfferActive(o)}
-                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {o.active ? 'Désactiver' : 'Activer'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteOffer(o.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
             </div>
           </div>
         )}
@@ -5560,6 +6221,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             fixedA4Width
             cvRef={offscreenPdfRef}
           />
+        </div>
+      )}
+
+      {/* Explicit Delete Offer Confirmation Modal */}
+      {pendingDeleteOffer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-5 shadow-2xl space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-rose-50 text-rose-600 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 font-display">
+                  Supprimer l’offre « {pendingDeleteOffer.title} » ?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Cette offre sera supprimée et ne sera pas recréée automatiquement au rechargement.
+                  Si vous souhaitez simplement la masquer aux clients tout en la conservant, utilisez
+                  plutôt « Désactiver » ou « Archiver ».
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteOffer(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteOffer()}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-semibold text-white"
+              >
+                Supprimer l’offre
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Restore Offer Backup Modal */}
+      {pendingRestoreBackup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-5 shadow-2xl space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-blue-50 text-blue-700 shrink-0">
+                <RotateCcw className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 font-display">
+                  Restaurer la dernière sauvegarde ?
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Cette sauvegarde contient{' '}
+                  <strong>{pendingRestoreBackup.offerCount} offre(s)</strong> ({pendingRestoreBackup.reason}).
+                  L’état actuel sera d’abord sauvegardé automatiquement avant la restauration.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingRestoreBackup(null)}
+                disabled={restoringBackup}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestoreBackup()}
+                disabled={restoringBackup}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {restoringBackup && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Restaurer maintenant
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

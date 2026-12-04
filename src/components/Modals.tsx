@@ -56,7 +56,7 @@ export const PricingModal: React.FC<{
   onChooseOffer: (offer: OfferItem) => void;
 }> = ({ open, offers, commerce, interviewSettings, promoQuote, onClose, onChooseOffer }) => {
   if (!open) return null;
-  const activeOffers = offers.filter((o) => o.active);
+  const activeOffers = offers.filter((o) => o.active !== false && !o.archived);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">

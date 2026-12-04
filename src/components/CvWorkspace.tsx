@@ -53,6 +53,7 @@ import {
   getOfferPriceDisplay,
   isFullPackOffer,
   isPackWithCoverLetter,
+  isRechargeOffer,
   resolveOfferKind,
 } from '../lib/pricing';
 import { sanitizeCommunityUrl } from '../lib/publicStats';
@@ -196,9 +197,16 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
 
   // Payment & Offer state (CV & Pack offers prioritized in CV workspace)
   const activeOffers = offers.filter(
-    (o) => o.active && resolveOfferKind(o) !== 'cover_letter'
+    (o) =>
+      o.active !== false &&
+      !o.archived &&
+      resolveOfferKind(o) !== 'cover_letter' &&
+      !isRechargeOffer(o)
   );
-  const fallbackOfferList = activeOffers.length > 0 ? activeOffers : offers.filter((o) => o.active);
+  const fallbackOfferList =
+    activeOffers.length > 0
+      ? activeOffers
+      : offers.filter((o) => o.active !== false && !o.archived && !isRechargeOffer(o));
   const [selectedOfferId, setSelectedOfferId] = useState<string>(
     () =>
       (initialOfferId && fallbackOfferList.find((o) => o.id === initialOfferId)?.id) ||

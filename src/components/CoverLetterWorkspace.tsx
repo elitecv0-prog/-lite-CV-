@@ -82,8 +82,10 @@ export const CoverLetterWorkspace: React.FC<CoverLetterWorkspaceProps> = ({
 }) => {
   const standaloneOffer = useMemo(() => {
     const found =
-      offers.find((o) => resolveOfferKind(o) === 'cover_letter' && o.active !== false) ||
-      offers.find((o) => resolveOfferKind(o) === 'cover_letter') ||
+      offers.find(
+        (o) => resolveOfferKind(o) === 'cover_letter' && o.active !== false && !o.archived
+      ) ||
+      offers.find((o) => resolveOfferKind(o) === 'cover_letter' && !o.archived) ||
       DEFAULT_OFFERS.find((o) => resolveOfferKind(o) === 'cover_letter') ||
       DEFAULT_OFFERS[0];
     return {

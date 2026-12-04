@@ -73,7 +73,7 @@ import {
   generateInterviewPrepFromServer,
   persistInterviewSession,
 } from '../lib/interviewSessions';
-import { buildWhatsAppUrl, formatCurrencyAmount } from '../lib/pricing';
+import { buildWhatsAppUrl, findOfferByIdOrAlias, formatCurrencyAmount } from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired, parseTimestampMs } from '../lib/privateLinks';
 import {
   AdaptationLogEntry,
@@ -273,7 +273,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   const allCvs: UnifiedClientCv[] = useMemo(() => {
     const list: UnifiedClientCv[] = [
       ...savedCvs.map((cvDoc) => {
-        const matchedOffer = cvDoc.offerId ? offers.find((o) => o.id === cvDoc.offerId) : null;
+        const matchedOffer = findOfferByIdOrAlias(offers, cvDoc.offerId) || null;
         return {
           kind: 'userCv' as const,
           id: cvDoc.id,

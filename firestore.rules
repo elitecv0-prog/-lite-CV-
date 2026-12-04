@@ -152,13 +152,20 @@ service cloud.firestore {
 
     function isValidOffer(data) {
       return data.keys().hasAll(['title', 'priceLabel', 'priceAmount', 'active', 'updatedAt'])
-        && data.keys().hasOnly(['title', 'description', 'priceLabel', 'priceAmount', 'features', 'active', 'includeWord', 'includeCoverLetter', 'includeInterviewPrep', 'includeAdaptations', 'badgeLabel', 'offerKind', 'sortOrder', 'updatedAt'])
+        && data.keys().hasOnly([
+          'title', 'description', 'priceLabel', 'priceAmount', 'features', 'active',
+          'archived', 'archivedAt', 'includeWord', 'includeCoverLetter',
+          'includeInterviewPrep', 'includeAdaptations', 'badgeLabel', 'offerKind',
+          'sortOrder', 'createdAt', 'updatedAt'
+        ])
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && (!('description' in data) || (data.description is string && data.description.size() <= 300))
         && data.priceLabel is string && data.priceLabel.size() >= 1 && data.priceLabel.size() <= 40
         && data.priceAmount is number && data.priceAmount >= 0 && data.priceAmount <= 10000000
         && (!('features' in data) || (data.features is list && data.features.size() <= 8 && (data.features.size() == 0 || data.features[0] is string)))
         && data.active is bool
+        && (!('archived' in data) || data.archived is bool)
+        && (!('archivedAt' in data) || data.archivedAt == null || data.archivedAt is timestamp)
         && (!('includeWord' in data) || data.includeWord is bool)
         && (!('includeCoverLetter' in data) || data.includeCoverLetter is bool)
         && (!('includeInterviewPrep' in data) || data.includeInterviewPrep is bool)
@@ -166,7 +173,28 @@ service cloud.firestore {
         && (!('badgeLabel' in data) || (data.badgeLabel is string && data.badgeLabel.size() <= 40))
         && (!('offerKind' in data) || data.offerKind in ['cv', 'cover_letter', 'pack', 'full_pack', 'other'])
         && (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt == request.time;
+    }
+
+    function isValidOffersMeta(data) {
+      return data.keys().hasAll(['deletedDefaultIds', 'updatedAt'])
+        && data.keys().hasOnly(['deletedDefaultIds', 'seededDefaultsOnce', 'updatedAt'])
+        && data.deletedDefaultIds is list && data.deletedDefaultIds.size() <= 50
+        && (data.deletedDefaultIds.size() == 0 || data.deletedDefaultIds[0] is string)
+        && (!('seededDefaultsOnce' in data) || data.seededDefaultsOnce is bool)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidOfferBackup(data) {
+      return data.keys().hasAll(['reason', 'offerCount', 'offersSnapshot', 'createdAt'])
+        && data.keys().hasOnly(['reason', 'offerCount', 'offersSnapshot', 'deletedDefaultIds', 'createdByEmail', 'createdAt'])
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 180
+        && data.offerCount is number && data.offerCount >= 0 && data.offerCount <= 100
+        && data.offersSnapshot is list && data.offersSnapshot.size() <= 100
+        && (!('deletedDefaultIds' in data) || (data.deletedDefaultIds is list && data.deletedDefaultIds.size() <= 50))
+        && (!('createdByEmail' in data) || (data.createdByEmail is string && data.createdByEmail.size() <= 180))
+        && data.createdAt == request.time;
     }
 
     function isValidCustomTemplate(data) {
@@ -471,7 +499,8 @@ service cloud.firestore {
         (settingId == 'home' && isValidHomeSettings(incoming())) ||
         (settingId == 'commerce' && isValidCommerceSettings(incoming())) ||
         (settingId == 'adaptations' && isValidAdaptationSettings(incoming())) ||
-        (settingId == 'interview' && isValidInterviewSettings(incoming()))
+        (settingId == 'interview' && isValidInterviewSettings(incoming())) ||
+        (settingId == 'offersMeta' && isValidOffersMeta(incoming()))
       );
       allow delete: if isValidId(settingId) && isAdmin();
     }
@@ -479,8 +508,18 @@ service cloud.firestore {
     match /offers/{offerId} {
       allow get: if isValidId(offerId);
       allow list: if true;
-      allow create, update: if isValidId(offerId) && isAdmin() && isValidOffer(incoming());
+      allow create: if isValidId(offerId) && isAdmin() && isValidOffer(incoming());
+      allow update: if isValidId(offerId) && isAdmin() && isValidOffer(incoming())
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
       allow delete: if isValidId(offerId) && isAdmin();
+    }
+
+    match /offerBackups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(backupId) && isAdmin() && isValidOfferBackup(incoming());
+      allow update: if false;
+      allow delete: if isValidId(backupId) && isAdmin();
     }
 
     match /templates/{templateId} {

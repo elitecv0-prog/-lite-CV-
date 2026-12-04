@@ -13,6 +13,11 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { APP_VERSION } from './src/lib/appVersion.ts';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder.ts';
 import { DEFAULT_OFFERS } from './src/data/templates.ts';
+import {
+  findOfferByIdOrAlias,
+  getEquivalentOfferIds,
+  mergeMissingDefaultOffers,
+} from './src/lib/pricing.ts';
 import type { CurrencyCode, CvData, OfferItem } from './src/types/cv.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -608,16 +613,27 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
   const cfg = getFirebaseRestConfig();
   if (!cfg) return DEFAULT_OFFERS;
   try {
+    let deletedDefaultIds: string[] = [];
+    try {
+      const metaSnap = await firestoreGetDoc('settings/offersMeta');
+      if (metaSnap.exists && metaSnap.data && Array.isArray(metaSnap.data.deletedDefaultIds)) {
+        deletedDefaultIds = metaSnap.data.deletedDefaultIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean);
+      }
+    } catch {
+      // Ignore meta read error
+    }
+
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       cfg.projectId
     )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/offers?pageSize=100`;
     const resp = await fetch(url);
-    if (!resp.ok) return DEFAULT_OFFERS;
+    if (!resp.ok) return mergeMissingDefaultOffers([], DEFAULT_OFFERS, deletedDefaultIds);
     const json = (await resp.json()) as {
       documents?: { name: string; fields?: Record<string, unknown> }[];
     };
     const docs = Array.isArray(json.documents) ? json.documents : [];
-    if (docs.length === 0) return DEFAULT_OFFERS;
     const list: OfferItem[] = docs
       .map((d) => {
         const id = d.name.split('/').pop() || '';
@@ -635,6 +651,7 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
             ? decoded.features.map((f) => String(f || ''))
             : [],
           active: decoded.active !== false,
+          archived: Boolean(decoded.archived),
           includeWord: decoded.includeWord !== false,
           includeCoverLetter: Boolean(decoded.includeCoverLetter),
           includeInterviewPrep:
@@ -655,13 +672,7 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
       })
       .filter((o) => o.id && o.title);
 
-    const defaultFullPack = DEFAULT_OFFERS.find((o) => o.id === 'offer-pack-complet');
-    if (defaultFullPack && !list.some((o) => o.id === defaultFullPack.id)) {
-      list.push(defaultFullPack);
-    }
-
-    list.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
-    return list.length > 0 ? list : DEFAULT_OFFERS;
+    return mergeMissingDefaultOffers(list, DEFAULT_OFFERS, deletedDefaultIds);
   } catch {
     return DEFAULT_OFFERS;
   }
@@ -716,8 +727,8 @@ async function evaluatePromoServer(params: {
   const hmacHex = code ? computePromoHmac(code) : '';
   const clientHash = computeClientHash(params.clientKey || 'anon');
   const requestedOffer =
-    (params.offerId ? params.offers.find((o) => o.id === params.offerId) : undefined) ||
-    params.offers.find((o) => o.active) ||
+    (params.offerId ? findOfferByIdOrAlias(params.offers, params.offerId) : undefined) ||
+    params.offers.find((o) => o.active !== false && !o.archived) ||
     params.offers[0];
 
   const baseResult: ServerPromoEvaluation = {
@@ -849,14 +860,18 @@ async function evaluatePromoServer(params: {
 
   const offerPrices: ServerPromoEvaluation['offerPrices'] = {};
   for (const o of params.offers) {
+    if (o.archived) continue;
     const normal = Math.max(0, Math.round(Number(o.priceAmount || 0)));
+    const equivIds = getEquivalentOfferIds(o.id);
     if (pricingMode === 'fixed_prices') {
-      const hasFixed =
-        Object.prototype.hasOwnProperty.call(fixedOfferPrices, o.id) &&
-        typeof fixedOfferPrices[o.id] === 'number' &&
-        Number.isFinite(fixedOfferPrices[o.id]);
-      if (hasFixed) {
-        const applied = Math.max(0, Math.round(Number(fixedOfferPrices[o.id])));
+      const matchedKey = equivIds.find(
+        (eid) =>
+          Object.prototype.hasOwnProperty.call(fixedOfferPrices, eid) &&
+          typeof fixedOfferPrices[eid] === 'number' &&
+          Number.isFinite(fixedOfferPrices[eid])
+      );
+      if (matchedKey) {
+        const applied = Math.max(0, Math.round(Number(fixedOfferPrices[matchedKey])));
         offerPrices[o.id] = {
           normalPriceAmount: normal,
           appliedPriceAmount: applied,
@@ -872,7 +887,8 @@ async function evaluatePromoServer(params: {
         };
       }
     } else if (pricingMode === 'percent_discount') {
-      const eligible = applicableOfferIds.length === 0 || applicableOfferIds.includes(o.id);
+      const eligible =
+        applicableOfferIds.length === 0 || equivIds.some((eid) => applicableOfferIds.includes(eid));
       if (eligible) {
         const pct = Math.max(0, Math.min(100, discountValue));
         const disc = Math.round((normal * pct) / 100);
@@ -892,7 +908,8 @@ async function evaluatePromoServer(params: {
         };
       }
     } else {
-      const eligible = applicableOfferIds.length === 0 || applicableOfferIds.includes(o.id);
+      const eligible =
+        applicableOfferIds.length === 0 || equivIds.some((eid) => applicableOfferIds.includes(eid));
       if (eligible) {
         const applied = Math.max(0, Math.round(normal - discountValue));
         offerPrices[o.id] = {
@@ -913,7 +930,8 @@ async function evaluatePromoServer(params: {
   }
 
   if (params.offerId) {
-    const selectedQuote = offerPrices[params.offerId];
+    const resolvedOfferId = requestedOffer?.id || params.offerId;
+    const selectedQuote = offerPrices[resolvedOfferId] || offerPrices[params.offerId];
     if (!selectedQuote || !requestedOffer) {
       return {
         ...baseResult,
@@ -2913,8 +2931,8 @@ async function startServer() {
       }
 
       const offers = await fetchAuthoritativeOffers();
-      const offer = offers.find((o) => o.id === cleanOfferId);
-      if (!offer || offer.active === false) {
+      const offer = findOfferByIdOrAlias(offers, cleanOfferId);
+      if (!offer || offer.active === false || offer.archived) {
         res.status(400).json({ error: 'Cette offre n’est plus disponible.' });
         return;
       }

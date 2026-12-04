@@ -58,6 +58,7 @@ import {
 } from '../lib/exportCoverLetter';
 import {
   buildWhatsAppUrl,
+  findOfferByIdOrAlias,
   formatCurrencyAmount,
   getDefaultCvOffer,
   isFullPackOffer,
@@ -572,16 +573,17 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   };
 
   const normalizedOfferLabel = (linkDoc.offerLabel || '').trim().toLowerCase();
+  const nonArchivedOffers = offers.filter((o) => !o.archived);
   const matchedOffer =
-    (linkDoc.offerId ? offers.find((o) => o.id === linkDoc.offerId) : undefined) ||
-    offers.find((o) => o.title.trim().toLowerCase() === normalizedOfferLabel) ||
+    findOfferByIdOrAlias(nonArchivedOffers, linkDoc.offerId) ||
+    nonArchivedOffers.find((o) => o.title.trim().toLowerCase() === normalizedOfferLabel) ||
     (normalizedOfferLabel.includes('complet')
-      ? offers.find((o) => isFullPackOffer(o))
+      ? nonArchivedOffers.find((o) => isFullPackOffer(o))
       : normalizedOfferLabel.includes('pack')
-      ? offers.find((o) => isPackWithCoverLetter(o) && !isFullPackOffer(o)) ||
-        offers.find((o) => isPackWithCoverLetter(o))
-      : getDefaultCvOffer(offers)) ||
-    offers[0];
+      ? nonArchivedOffers.find((o) => isPackWithCoverLetter(o) && !isFullPackOffer(o)) ||
+        nonArchivedOffers.find((o) => isPackWithCoverLetter(o))
+      : getDefaultCvOffer(nonArchivedOffers)) ||
+    nonArchivedOffers[0];
 
   const activeOfferQuote =
     promoQuote?.valid && matchedOffer && promoQuote.offerPrices?.[matchedOffer.id]?.applicable

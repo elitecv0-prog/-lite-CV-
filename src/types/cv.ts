@@ -123,6 +123,8 @@ export interface OfferItem {
   priceAmount: number;
   features: string[];
   active: boolean;
+  archived?: boolean;
+  archivedAt?: unknown;
   includeWord: boolean;
   includeCoverLetter: boolean;
   includeInterviewPrep?: boolean;
@@ -130,6 +132,42 @@ export interface OfferItem {
   badgeLabel?: string;
   offerKind?: OfferKind;
   sortOrder: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface OffersMetaDoc {
+  deletedDefaultIds: string[];
+  seededDefaultsOnce?: boolean;
+  updatedAt?: unknown;
+}
+
+export interface OfferBackupSnapshotItem {
+  id: string;
+  title: string;
+  description: string;
+  priceLabel: string;
+  priceAmount: number;
+  features: string[];
+  active: boolean;
+  archived?: boolean;
+  includeWord: boolean;
+  includeCoverLetter: boolean;
+  includeInterviewPrep?: boolean;
+  includeAdaptations?: boolean;
+  badgeLabel?: string;
+  offerKind?: OfferKind;
+  sortOrder: number;
+}
+
+export interface OfferBackupDoc {
+  id: string;
+  reason: string;
+  offerCount: number;
+  offersSnapshot: OfferBackupSnapshotItem[];
+  deletedDefaultIds?: string[];
+  createdByEmail?: string;
+  createdAt?: unknown;
 }
 
 export interface AdaptationSettings {
