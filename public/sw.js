@@ -1,4 +1,4 @@
-const SW_VERSION = '1.0.2';
+const SW_VERSION = '1.0.3';
 const CACHE_NAME = `elite-cv-${SW_VERSION}`;
 const STATIC_ASSETS = [
   '/icon.svg',
@@ -11,7 +11,13 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(STATIC_ASSETS))
+      .then((cache) =>
+        Promise.all(
+          STATIC_ASSETS.map((assetUrl) =>
+            cache.add(new Request(assetUrl, { cache: 'reload' }))
+          )
+        )
+      )
       .catch(() => undefined)
   );
 });
@@ -36,7 +42,13 @@ self.addEventListener('message', (event) => {
     event.waitUntil(
       caches
         .keys()
-        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key !== CACHE_NAME)
+              .map((oldKey) => caches.delete(oldKey))
+          )
+        )
         .catch(() => undefined)
         .then(() => self.skipWaiting())
     );
@@ -52,7 +64,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache API endpoints, service worker script, manifest, or HTML shell
+  // Never cache API endpoints, service worker script, or manifest
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname === '/sw.js' ||
@@ -61,24 +73,48 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Always fetch fresh HTML shell from network so pages never stay stuck on an old version
   if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
     event.respondWith(
-      fetch(new Request(request, { cache: 'no-store' })).catch(() =>
-        caches.match('/').then((cached) => cached || caches.match(request))
-      )
+      fetch(new Request(request, { cache: 'no-store' }))
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('/', copy))
+              .catch(() => {});
+          }
+          return response;
+        })
+        .catch(() =>
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.match('/').then((cached) => cached || cache.match(request)))
+        )
     );
     return;
   }
 
+  const isHashedAsset = url.pathname.startsWith('/assets/');
+  const networkRequest = isHashedAsset
+    ? request
+    : new Request(request, { cache: 'no-cache' });
+
   event.respondWith(
-    fetch(request)
+    fetch(networkRequest)
       .then((response) => {
         if (response && response.ok && response.type === 'basic') {
           const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.put(request, copy))
+            .catch(() => {});
         }
         return response;
       })
-      .catch(() => caches.match(request))
+      .catch(() =>
+        caches.open(CACHE_NAME).then((cache) => cache.match(request))
+      )
   );
 });
