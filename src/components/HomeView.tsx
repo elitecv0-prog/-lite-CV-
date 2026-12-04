@@ -304,6 +304,8 @@ interface HomeViewProps {
   searchQuery: string;
   publicAppUrl: string;
   whatsappNumber: string;
+  socialProofMessage: string;
+  communityUrl: string;
   onSelectTemplate: (templateId: string) => void;
   onStartWithTemplate: (template: CvTemplate) => void;
   onOpenPricing: () => void;
@@ -322,6 +324,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
   searchQuery,
   publicAppUrl,
   whatsappNumber,
+  socialProofMessage,
+  communityUrl,
   onSelectTemplate,
   onStartWithTemplate,
   onOpenPricing,
@@ -937,6 +941,26 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+
+        <div className="border-t border-[#1E293B] bg-[#0B1120]">
+          <div className="max-w-[1200px] mx-auto px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-slate-200">
+              <Sparkles className="w-3.5 h-3.5 text-[#C9A24D] shrink-0" />
+              <span className="font-medium">{socialProofMessage}</span>
+            </div>
+            {communityUrl && (
+              <a
+                href={communityUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                Rejoindre la communauté
+              </a>
+            )}
           </div>
         </div>
 

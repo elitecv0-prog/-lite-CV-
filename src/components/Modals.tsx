@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Check,
+  ClipboardPaste,
   Copy,
   FileUp,
   Loader2,
   LogOut,
+  PenLine,
+  RotateCcw,
   Share2,
   Smartphone,
   Trash2,
@@ -189,26 +192,123 @@ function cleanImportedArray(arr: unknown): string[] {
   return arr.map((item) => cleanImportedText(item)).filter(Boolean);
 }
 
+type PendingImportSource =
+  | { kind: 'file'; fileName: string; mimeType: string; base64Data: string }
+  | { kind: 'text'; rawText: string };
+
+const AI_IMPORT_BUSY_MESSAGE =
+  "Le service d'analyse est très sollicité en ce moment. Réessayez dans quelques minutes, ou collez le texte de votre CV, ou remplissez-le manuellement à l'étape suivante.";
+
+function isLikelyTechnicalError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('syntaxerror') ||
+    lower.includes('unexpected token') ||
+    lower.includes('typeerror') ||
+    lower.includes('googlegenai') ||
+    lower.includes('ai_timeout') ||
+    lower.includes('empty_ai_response') ||
+    lower.includes('invalid_ai_json') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout') ||
+    lower.includes('<!doctype') ||
+    lower.includes('<html') ||
+    /\b(408|429|500|502|503|504)\b/.test(lower)
+  );
+}
+
 export const ImportCvModal: React.FC<{
   open: boolean;
   onClose: () => void;
   onImported: (cvData: CvData) => void;
-}> = ({ open, onClose, onImported }) => {
+  onStartManual?: () => void;
+}> = ({ open, onClose, onImported, onStartManual }) => {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [validationError, setValidationError] = useState('');
+  const [aiFailureNotice, setAiFailureNotice] = useState(false);
+  const [pendingSource, setPendingSource] = useState<PendingImportSource | null>(null);
   const [pastedText, setPastedText] = useState('');
   const [verifiedDraft, setVerifiedDraft] = useState<CvData | null>(null);
   const [sourceName, setSourceName] = useState<string>('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   if (!open) return null;
 
   const resetAndClose = () => {
-    setError('');
+    setValidationError('');
+    setAiFailureNotice(false);
+    setPendingSource(null);
     setPastedText('');
     setVerifiedDraft(null);
     setSourceName('');
     setLoading(false);
     onClose();
+  };
+
+  const executeParseRequest = async (source: PendingImportSource) => {
+    setPendingSource(source);
+    setValidationError('');
+    setAiFailureNotice(false);
+    setLoading(true);
+    try {
+      const payload =
+        source.kind === 'file'
+          ? {
+              fileName: source.fileName,
+              mimeType: source.mimeType,
+              base64Data: source.base64Data,
+            }
+          : {
+              fileName: 'cv-texte.txt',
+              rawText: source.rawText,
+            };
+
+      const res = await fetch('/api/ai/parse-cv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const rawBody = await res.text();
+      let json: { cvData?: Partial<CvData>; error?: string; errorCode?: string } | null = null;
+      try {
+        json = rawBody
+          ? (JSON.parse(rawBody) as { cvData?: Partial<CvData>; error?: string; errorCode?: string })
+          : null;
+      } catch {
+        json = null;
+      }
+
+      if (res.ok && json?.cvData) {
+        setSourceName(source.kind === 'file' ? source.fileName : 'Texte collé');
+        setVerifiedDraft(normalizeImportedCv(json.cvData));
+        return;
+      }
+
+      const isClientDocumentValidation =
+        (res.status === 400 || res.status === 413 || res.status === 422) &&
+        json?.errorCode !== 'AI_SERVICE_BUSY';
+
+      if (
+        isClientDocumentValidation &&
+        typeof json?.error === 'string' &&
+        json.error.trim() &&
+        !isLikelyTechnicalError(json.error)
+      ) {
+        setValidationError(json.error.trim());
+        return;
+      }
+
+      setAiFailureNotice(true);
+    } catch {
+      setAiFailureNotice(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -217,59 +317,61 @@ export const ImportCvModal: React.FC<{
     if (!file) return;
 
     if (file.size > 25 * 1024 * 1024) {
-      setError('Fichier trop volumineux (max 25 Mo). Compressez le PDF ou collez le texte.');
+      setAiFailureNotice(false);
+      setValidationError('Fichier trop volumineux (max 25 Mo). Compressez le PDF ou collez le texte.');
       return;
     }
 
-    setError('');
-    setLoading(true);
+    let base64Data = '';
     try {
-      const base64Data = await fileToBase64(file);
-      const res = await fetch('/api/ai/parse-cv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileName: file.name,
-          mimeType: file.type,
-          base64Data,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Importation impossible');
-      setSourceName(file.name);
-      setVerifiedDraft(normalizeImportedCv(json.cvData));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de l’analyse du fichier.');
-    } finally {
-      setLoading(false);
+      base64Data = await fileToBase64(file);
+    } catch {
+      setAiFailureNotice(false);
+      setValidationError(
+        'Impossible de lire ce fichier sur votre appareil. Réessayez ou collez le texte de votre CV.'
+      );
+      return;
     }
+
+    await executeParseRequest({
+      kind: 'file',
+      fileName: file.name,
+      mimeType: file.type,
+      base64Data,
+    });
   };
 
   const handlePasteImport = async () => {
     if (pastedText.trim().length < 25) {
-      setError('Collez au moins quelques lignes de votre CV.');
+      setAiFailureNotice(false);
+      setValidationError('Collez au moins quelques lignes de votre CV.');
       return;
     }
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/ai/parse-cv', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileName: 'cv-texte.txt',
-          rawText: pastedText,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Analyse impossible');
-      setSourceName('Texte collé');
-      setVerifiedDraft(normalizeImportedCv(json.cvData));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur lors de l’analyse.');
-    } finally {
-      setLoading(false);
+    await executeParseRequest({
+      kind: 'text',
+      rawText: pastedText,
+    });
+  };
+
+  const handleRetry = () => {
+    if (loading) return;
+    if (pendingSource) {
+      void executeParseRequest(pendingSource);
+      return;
     }
+    if (pastedText.trim().length >= 25) {
+      void executeParseRequest({ kind: 'text', rawText: pastedText });
+    }
+  };
+
+  const handleFocusPaste = () => {
+    textareaRef.current?.focus();
+    textareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleManualEntry = () => {
+    resetAndClose();
+    onStartManual?.();
   };
 
   if (verifiedDraft) {
@@ -299,7 +401,8 @@ export const ImportCvModal: React.FC<{
             sourceName={sourceName || 'Document importé'}
             onBackToUpload={() => {
               setVerifiedDraft(null);
-              setError('');
+              setValidationError('');
+              setAiFailureNotice(false);
             }}
             onConfirm={(validatedCv) => {
               onImported(validatedCv);
@@ -313,7 +416,7 @@ export const ImportCvModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
           <div>
             <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
@@ -333,7 +436,11 @@ export const ImportCvModal: React.FC<{
         </div>
 
         <div className="mt-5 space-y-4">
-          <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#C9A24D]/70 bg-[#C9A24D]/8 p-6 cursor-pointer hover:bg-[#C9A24D]/14 transition-colors duration-200">
+          <label
+            className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-[#C9A24D]/70 bg-[#C9A24D]/8 p-6 transition-colors duration-200 ${
+              loading ? 'cursor-wait opacity-90' : 'cursor-pointer hover:bg-[#C9A24D]/14'
+            }`}
+          >
             {loading ? (
               <Loader2 className="w-7 h-7 text-[#9A7420] animate-spin" />
             ) : (
@@ -341,11 +448,13 @@ export const ImportCvModal: React.FC<{
             )}
             <span className="mt-2 text-sm font-semibold text-[#0F172A] text-center">
               {loading
-                ? 'Lecture fidèle du document en cours...'
+                ? 'Analyse en cours, un instant…'
                 : 'Sélectionner un fichier (PDF, Word, Photo)'}
             </span>
-            <span className="mt-1 text-xs text-[#64748B]">
-              Formats acceptés : .pdf, .docx, .txt, .jpg, .png (même longs)
+            <span className="mt-1 text-xs text-[#64748B] text-center">
+              {loading && pendingSource?.kind === 'file'
+                ? `Document : ${pendingSource.fileName}`
+                : 'Formats acceptés : .pdf, .docx, .txt, .jpg, .png (même longs)'}
             </span>
             <input
               type="file"
@@ -356,16 +465,78 @@ export const ImportCvModal: React.FC<{
             />
           </label>
 
+          {loading && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-3 rounded-xl border border-[#C9A24D]/40 bg-[#F8FAFC] px-4 py-3 text-xs sm:text-sm font-medium text-[#0F172A]"
+            >
+              <Loader2 className="w-4 h-4 text-[#9A7420] animate-spin shrink-0" />
+              <span>Analyse en cours, un instant…</span>
+            </div>
+          )}
+
+          {aiFailureNotice && !loading && (
+            <div
+              role="alert"
+              className="rounded-xl border border-amber-200 bg-amber-50/90 p-4 space-y-3"
+            >
+              <p className="text-xs sm:text-sm font-medium text-[#0F172A] leading-relaxed">
+                {AI_IMPORT_BUSY_MESSAGE}
+              </p>
+              {pendingSource?.kind === 'file' && (
+                <p className="text-[11px] font-medium text-[#64748B]">
+                  Fichier conservé : <span className="text-[#0F172A]">{pendingSource.fileName}</span>
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  disabled={!pendingSource && pastedText.trim().length < 25}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3.5 py-2 text-xs font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[38px]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Réessayer
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFocusPaste}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[#0F172A] shadow-xs active:scale-[0.98] transition-all duration-200 min-h-[38px]"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-[#9A7420]" />
+                  Coller mon texte
+                </button>
+                <button
+                  type="button"
+                  onClick={handleManualEntry}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#C9A24D]/60 bg-[#C9A24D]/15 hover:bg-[#C9A24D]/25 px-3.5 py-2 text-xs font-semibold text-[#0F172A] shadow-xs active:scale-[0.98] transition-all duration-200 min-h-[38px]"
+                >
+                  <PenLine className="w-3.5 h-3.5 text-[#9A7420]" />
+                  Remplir à la main
+                </button>
+              </div>
+            </div>
+          )}
+
+          {validationError && !loading && (
+            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 leading-relaxed">
+              {validationError}
+            </p>
+          )}
+
           <div className="border-t border-slate-100 pt-3.5">
             <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
               Ou collez le texte de votre CV
             </label>
             <textarea
+              ref={textareaRef}
               rows={4}
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
+              disabled={loading}
               placeholder="Collez ici le texte de votre CV existant..."
-              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:outline-none focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200"
+              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:bg-white focus:border-[#C9A24D] focus:outline-none focus:ring-2 focus:ring-[#C9A24D]/35 transition-all duration-200 disabled:opacity-60"
             />
             <button
               type="button"
@@ -373,15 +544,9 @@ export const ImportCvModal: React.FC<{
               onClick={handlePasteImport}
               className="mt-2.5 w-full rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm active:scale-[0.98] transition-all duration-200 disabled:opacity-50 min-h-[44px]"
             >
-              Analyser et vérifier les données lues
+              {loading ? 'Analyse en cours, un instant…' : 'Analyser et vérifier les données lues'}
             </button>
           </div>
-
-          {error && (
-            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2.5 leading-relaxed">
-              {error}
-            </p>
-          )}
         </div>
       </div>
     </div>

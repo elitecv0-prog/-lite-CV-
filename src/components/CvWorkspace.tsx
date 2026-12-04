@@ -32,6 +32,7 @@ import {
   formatLanguageEntry,
 } from '../lib/languageUtils';
 import { buildWhatsAppUrl, getOfferPriceDisplay } from '../lib/pricing';
+import { sanitizeCommunityUrl } from '../lib/publicStats';
 import {
   AdaptationSettings,
   AtsReport,
@@ -58,6 +59,7 @@ interface CvWorkspaceProps {
   offers: OfferItem[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  whatsappCommunityUrl?: string;
   activeSavedCvDoc?: UserCvDoc | null;
   user: User | null;
   savedCvId?: string | null;
@@ -118,6 +120,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   offers,
   commerce,
   adaptationSettings,
+  whatsappCommunityUrl = '',
   activeSavedCvDoc = null,
   user,
   savedCvId,
@@ -132,6 +135,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   onSaveUserCv,
   onAdaptationApplied,
 }) => {
+  const safeCommunityUrl = sanitizeCommunityUrl(whatsappCommunityUrl);
   const [cv, setCv] = useState<CvData>(initialCv);
   const [templateId, setTemplateId] = useState<string>(initialTemplate.id);
   const [accentColor, setAccentColor] = useState<string>(
@@ -1659,6 +1663,29 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                           : `${activeSavedCvDoc?.adaptationsRemaining ?? adaptationSettings.includedAdaptations} incluse(s)`}
                         )
                       </button>
+
+                      {/* Community Invitation on Unlocked CV Page */}
+                      <div className="rounded-xl border border-[#C9A24D]/45 bg-[#0F172A] text-white p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-[#E2C275]">
+                            Rejoignez la communauté Elite CV
+                          </p>
+                          <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                            Conseils carrière, astuces CV et opportunités partagés entre membres.
+                          </p>
+                        </div>
+                        {safeCommunityUrl && (
+                          <a
+                            href={safeCommunityUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 whitespace-nowrap"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                            Rejoindre la communauté
+                          </a>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <>

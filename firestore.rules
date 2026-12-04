@@ -159,6 +159,7 @@ service cloud.firestore {
           'userId', 'title', 'templateId', 'accentColor', 'status', 'offerId',
           'cvData', 'coverLetter', 'atsScore',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
+          'userEmail', 'countedInStats',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
@@ -175,6 +176,8 @@ service cloud.firestore {
         && (!('unlimitedAdaptations' in data) || data.unlimitedAdaptations is bool)
         && (!('rechargeRequested' in data) || data.rechargeRequested is bool)
         && (!('rechargeRequestedAt' in data) || data.rechargeRequestedAt is timestamp)
+        && (!('userEmail' in data) || (data.userEmail is string && data.userEmail.size() <= 180))
+        && (!('countedInStats' in data) || data.countedInStats is bool)
         && data.updatedAt == request.time;
     }
 
@@ -185,7 +188,7 @@ service cloud.firestore {
           'offerLabel', 'priceLabel', 'cvData', 'coverLetter',
           'hasPdfFile', 'hasWordFile', 'pdfFileName', 'wordFileName', 'ownerUid', 'clientEditedAt',
           'adaptationsRemaining', 'rechargesUsed', 'unlimitedAdaptations', 'rechargeRequested', 'rechargeRequestedAt',
-          'revoked', 'revokedAt', 'expiresAt', 'replacedByToken', 'replacedFromToken',
+          'revoked', 'revokedAt', 'expiresAt', 'replacedByToken', 'replacedFromToken', 'countedInStats',
           'createdAt', 'updatedAt'
         ])
         && isValidPrivateToken(data.token)
@@ -215,6 +218,7 @@ service cloud.firestore {
         && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
         && (!('replacedByToken' in data) || (data.replacedByToken is string && data.replacedByToken.size() <= 128))
         && (!('replacedFromToken' in data) || (data.replacedFromToken is string && data.replacedFromToken.size() <= 128))
+        && (!('countedInStats' in data) || data.countedInStats is bool)
         && data.updatedAt == request.time;
     }
 
@@ -261,6 +265,29 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidPublicStats(data) {
+      return data.keys().hasAll(['startingCvCount', 'realCvCount', 'whatsappCommunityUrl', 'updatedAt'])
+        && data.keys().hasOnly(['startingCvCount', 'realCvCount', 'whatsappCommunityUrl', 'updatedAt'])
+        && data.startingCvCount is int && data.startingCvCount >= 0 && data.startingCvCount <= 10000000
+        && data.realCvCount is int && data.realCvCount >= 0 && data.realCvCount <= 10000000
+        && data.whatsappCommunityUrl is string && data.whatsappCommunityUrl.size() <= 500
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUnlockedClient(data) {
+      return data.keys().hasAll(['sourceType', 'sourceId', 'clientName', 'clientEmail', 'templateId', 'templateName', 'unlockedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sourceType', 'sourceId', 'clientName', 'clientEmail', 'templateId', 'templateName', 'unlockedAt', 'createdAt', 'updatedAt'])
+        && data.sourceType in ['privateLink', 'userCv']
+        && isValidId(data.sourceId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.clientEmail is string && data.clientEmail.size() <= 180
+        && isValidId(data.templateId)
+        && data.templateName is string && data.templateName.size() >= 1 && data.templateName.size() <= 100
+        && data.unlockedAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     match /test/connection {
@@ -291,6 +318,21 @@ service cloud.firestore {
       allow list: if true;
       allow create, update: if isValidId(templateId) && isAdmin() && isValidCustomTemplate(incoming());
       allow delete: if isValidId(templateId) && isAdmin();
+    }
+
+    match /stats/{statId} {
+      allow get: if isValidId(statId) && statId == 'public';
+      allow list: if false;
+      allow create, update: if isValidId(statId) && statId == 'public' && isAdmin() && isValidPublicStats(incoming());
+      allow delete: if isValidId(statId) && statId == 'public' && isAdmin();
+    }
+
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(clientId) && isAdmin() && isValidUnlockedClient(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(clientId) && isAdmin() && isValidUnlockedClient(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(clientId) && isAdmin();
     }
 
     // Deprecated legacy admin registration collections: permanently denied
@@ -335,6 +377,7 @@ service cloud.firestore {
         && (!('rechargesUsed' in incoming()) || incoming().rechargesUsed == 0)
         && (!('unlimitedAdaptations' in incoming()) || incoming().unlimitedAdaptations == false)
         && (!('rechargeRequested' in incoming()) || incoming().rechargeRequested == false)
+        && (!('countedInStats' in incoming()) || incoming().countedInStats == false)
         && !('rechargeRequestedAt' in incoming());
       allow update: if isValidId(cvId)
         && isSignedIn()
@@ -347,7 +390,7 @@ service cloud.firestore {
             existing().userId == request.auth.uid &&
             incoming().status == existing().status &&
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'atsScore', 'offerId', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'templateId', 'accentColor', 'cvData', 'coverLetter', 'atsScore', 'offerId', 'userEmail', 'updatedAt']) ||
               (
                 incoming().diff(existing()).affectedKeys().hasOnly(['rechargeRequested', 'rechargeRequestedAt', 'updatedAt']) &&
                 incoming().rechargeRequested == true &&

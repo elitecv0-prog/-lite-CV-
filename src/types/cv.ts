@@ -158,6 +158,8 @@ export interface UserCvDoc {
   unlimitedAdaptations?: boolean;
   rechargeRequested?: boolean;
   rechargeRequestedAt?: unknown;
+  userEmail?: string;
+  countedInStats?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -189,6 +191,27 @@ export interface PrivateLinkDoc {
   expiresAt?: unknown;
   replacedByToken?: string;
   replacedFromToken?: string;
+  countedInStats?: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PublicStatsDoc {
+  startingCvCount: number;
+  realCvCount: number;
+  whatsappCommunityUrl: string;
+  updatedAt?: unknown;
+}
+
+export interface UnlockedClientDoc {
+  id: string;
+  sourceType: 'privateLink' | 'userCv';
+  sourceId: string;
+  clientName: string;
+  clientEmail: string;
+  templateId: string;
+  templateName: string;
+  unlockedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

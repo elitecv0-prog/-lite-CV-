@@ -9,6 +9,7 @@
 6. **Client Data Isolation ("Mon espace")**: A signed-in client can only read, list, create, update, or delete their own `/userCvs/{cvId}`, `/users/{userId}/adaptedOffers/{offerId}`, `/users/{userId}/interviewSessions/{sessionId}`, and `/orders/{orderId}` where `userId == request.auth.uid`.
 7. **Quota Integrity (Zero Self-Recharge)**: Clients can NEVER increase `adaptationsRemaining`, reset/lower `rechargesUsed`, or set `unlimitedAdaptations: true` on either `userCvs` or `privateLinks`.
 8. **Temporal Integrity & Strict Keys**: Every write validates `createdAt == request.time` / `updatedAt == request.time`, strict `keys().hasAll(...)` / `keys().hasOnly(...)`, and string `.size()` bounds.
+9. **Public Counter Integrity & PII Isolation**: `/stats/public` is public read-only (`get` only, `list` denied) and writable strictly by `isAdmin()`. `/clients/{clientId}` contains client PII (name, email, model, unlock date) and is strictly admin-only (`get`, `list`, `write`). Only `isAdmin()` can set `countedInStats: true`.
 
 ## 2. The "Dirty Dozen" Payloads
 1. **Admin Adaptation Settings Tamper**: Non-admin sends `update` on `/settings/adaptations` to raise `includedAdaptations` to `99` -> `PERMISSION_DENIED`.

@@ -16,4 +16,10 @@ export const dirtyDozenCases = [
   { name: 'Client cannot set unlimitedAdaptations=true on userCvs', path: '/userCvs/cv1', op: 'update', expected: 'PERMISSION_DENIED' },
   { name: 'Client cannot create userCv with inflated adaptationsRemaining', path: '/userCvs/cv1', op: 'create', expected: 'PERMISSION_DENIED' },
   { name: 'User B cannot read User A adaptedOffers or interviewSessions', path: '/users/userA/adaptedOffers/offer1', op: 'get', expected: 'PERMISSION_DENIED' },
+  { name: 'Visitor cannot modify /stats/public counter', path: '/stats/public', op: 'update', expected: 'PERMISSION_DENIED' },
+  { name: 'Signed-in non-admin cannot create /stats/public counter', path: '/stats/public', op: 'create', expected: 'PERMISSION_DENIED' },
+  { name: 'Visitor cannot list /stats collection', path: '/stats', op: 'list', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-admin cannot read or list /clients PII', path: '/clients/pl_sample', op: 'get', expected: 'PERMISSION_DENIED' },
+  { name: 'Non-admin cannot write /clients', path: '/clients/pl_sample', op: 'create', expected: 'PERMISSION_DENIED' },
+  { name: 'Client cannot set countedInStats=true on userCvs', path: '/userCvs/cv1', op: 'update', expected: 'PERMISSION_DENIED' },
 ];

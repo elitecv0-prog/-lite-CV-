@@ -54,6 +54,7 @@ import {
   isPrivateLinkInvalidOrExpired,
   isValidPrivateTokenFormat,
 } from '../lib/privateLinks';
+import { sanitizeCommunityUrl } from '../lib/publicStats';
 import {
   AdaptationSettings,
   CommerceSettings,
@@ -73,6 +74,7 @@ interface PrivateLinkViewProps {
   templates: CvTemplate[];
   commerce: CommerceSettings;
   adaptationSettings: AdaptationSettings;
+  whatsappCommunityUrl?: string;
   user: User | null;
   initialTab?: UnlockedPanelTab;
   onOpenAccount: (initialMode?: 'login' | 'register') => void;
@@ -101,6 +103,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   templates,
   commerce,
   adaptationSettings,
+  whatsappCommunityUrl = '',
   user,
   initialTab = 'edit',
   onOpenAccount,
@@ -108,6 +111,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   onReturnHome,
   onAdaptationApplied,
 }) => {
+  const safeCommunityUrl = sanitizeCommunityUrl(whatsappCommunityUrl);
   const normalizedToken = token.trim();
   const [linkDoc, setLinkDoc] = useState<PrivateLinkDoc | null>(null);
   const [loading, setLoading] = useState(true);
@@ -827,6 +831,29 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     )}
                     Télécharger en Word
                   </button>
+                </div>
+
+                {/* Community Invitation on Unlocked CV Page */}
+                <div className="rounded-xl border border-[#C9A24D]/45 bg-[#0F172A] text-white p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#E2C275]">
+                      Rejoignez la communauté Elite CV
+                    </p>
+                    <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                      Conseils carrière, astuces CV et opportunités partagés entre membres.
+                    </p>
+                  </div>
+                  {safeCommunityUrl && (
+                    <a
+                      href={safeCommunityUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3.5 py-2 text-xs font-bold text-[#0F172A] shadow-sm active:scale-[0.98] transition-all duration-200 whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      Rejoindre la communauté
+                    </a>
+                  )}
                 </div>
 
                 {/* Mode Switch Tabs */}

@@ -18,7 +18,176 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const MODEL_NAME = 'gemini-4-hydrogen';
+const FALLBACK_MODEL_NAME = 'gemini-3.1-flash-lite';
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'elitecv0@gmail.com').trim().toLowerCase();
+
+const CV_IMPORT_RETRY_DELAYS_MS = [2000, 5000, 10000] as const;
+const CV_IMPORT_CALL_TIMEOUT_MS = 25000;
+const CV_IMPORT_BUSY_MESSAGE =
+  "Le service d'analyse est très sollicité en ce moment. Réessayez dans quelques minutes, ou collez le texte de votre CV, ou remplissez-le manuellement à l'étape suivante.";
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractAiErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const obj = err as Record<string, unknown>;
+  if (typeof obj.status === 'number') return obj.status;
+  if (typeof obj.statusCode === 'number') return obj.statusCode;
+  if (typeof obj.code === 'number') return obj.code;
+  const msg = obj.message ? String(obj.message) : '';
+  const match = msg.match(/\b(400|401|403|404|408|429|500|502|503|504)\b/);
+  return match ? Number(match[1]) : undefined;
+}
+
+function isRetryableAiError(err: unknown): boolean {
+  const status = extractAiErrorStatus(err);
+  if (status && [408, 429, 500, 502, 503, 504].includes(status)) {
+    return true;
+  }
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('unavailable') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('deadline_exceeded') ||
+    msg.includes('overloaded') ||
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('ai_timeout') ||
+    msg.includes('empty_ai_response') ||
+    msg.includes('invalid_ai_json') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('fetch failed') ||
+    msg.includes('network') ||
+    msg.includes('socket') ||
+    msg.includes('rate limit')
+  );
+}
+
+interface ParsedCvAiPayload {
+  readable?: boolean;
+  unreadableReason?: string | null;
+  cvData?: Partial<CvData>;
+}
+
+async function runCvExtractionWithRetryAndFallback(params: {
+  ai: GoogleGenAI;
+  contents:
+    | string
+    | { parts: ({ inlineData: { mimeType: string; data: string } } | { text: string })[] };
+  systemInstruction: string;
+  schema: Record<string, unknown>;
+  sourceLabel: string;
+}): Promise<ParsedCvAiPayload> {
+  const { ai, contents, systemInstruction, schema, sourceLabel } = params;
+
+  const callModelOnce = async (modelName: string): Promise<ParsedCvAiPayload> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: modelName,
+          contents,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: schema,
+            seed: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`AI_TIMEOUT after ${CV_IMPORT_CALL_TIMEOUT_MS}ms (${modelName})`));
+          }, CV_IMPORT_CALL_TIMEOUT_MS);
+        }),
+      ]);
+
+      const rawText = (response.text || '').trim();
+      if (!rawText) {
+        throw new Error(`EMPTY_AI_RESPONSE (${modelName})`);
+      }
+
+      let parsed: ParsedCvAiPayload;
+      try {
+        parsed = JSON.parse(rawText) as ParsedCvAiPayload;
+      } catch {
+        throw new Error(`INVALID_AI_JSON (${modelName})`);
+      }
+
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error(`EMPTY_AI_RESPONSE (${modelName})`);
+      }
+      return parsed;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  let lastError: unknown = null;
+
+  // 1. Primary model: initial attempt + up to 3 retries with increasing backoff (2s, 5s, 10s)
+  for (let attempt = 0; attempt <= CV_IMPORT_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      return await callModelOnce(MODEL_NAME);
+    } catch (err) {
+      lastError = err;
+      const status = extractAiErrorStatus(err);
+      console.error('[parse-cv] Échec appel IA (modèle principal):', {
+        source: sourceLabel,
+        model: MODEL_NAME,
+        attempt: attempt + 1,
+        maxAttempts: CV_IMPORT_RETRY_DELAYS_MS.length + 1,
+        status: status ?? null,
+        error: err instanceof Error ? err.message : String(err),
+      });
+
+      if (!isRetryableAiError(err) || attempt === CV_IMPORT_RETRY_DELAYS_MS.length) {
+        break;
+      }
+
+      const waitMs = CV_IMPORT_RETRY_DELAYS_MS[attempt];
+      await sleepMs(waitMs);
+    }
+  }
+
+  // 2. Automatic fallback to secondary model + retry if transient error
+  console.warn('[parse-cv] Bascule automatique vers le modèle de secours:', {
+    source: sourceLabel,
+    primaryModel: MODEL_NAME,
+    fallbackModel: FALLBACK_MODEL_NAME,
+  });
+
+  const fallbackDelays = [2000];
+  for (let fbAttempt = 0; fbAttempt <= fallbackDelays.length; fbAttempt++) {
+    try {
+      return await callModelOnce(FALLBACK_MODEL_NAME);
+    } catch (err) {
+      lastError = err;
+      const status = extractAiErrorStatus(err);
+      console.error('[parse-cv] Échec appel IA (modèle de secours):', {
+        source: sourceLabel,
+        model: FALLBACK_MODEL_NAME,
+        attempt: fbAttempt + 1,
+        maxAttempts: fallbackDelays.length + 1,
+        status: status ?? null,
+        error: err instanceof Error ? err.message : String(err),
+      });
+
+      if (!isRetryableAiError(err) || fbAttempt === fallbackDelays.length) {
+        break;
+      }
+
+      await sleepMs(fallbackDelays[fbAttempt]);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('AI extraction failed after retries');
+}
 
 interface FirebaseRestConfig {
   projectId: string;
@@ -677,7 +846,7 @@ async function startServer() {
         'Réponds uniquement en JSON strict selon le schéma.',
       ].join('\n');
 
-      let response;
+      let rawParsed: ParsedCvAiPayload;
       if (extractedText) {
         if (extractedText.replace(/\s+/g, '').length < 20) {
           res.status(422).json({
@@ -686,16 +855,12 @@ async function startServer() {
           return;
         }
         const ai = getAiClient();
-        response = await ai.models.generateContent({
-          model: MODEL_NAME,
+        rawParsed = await runCvExtractionWithRetryAndFallback({
+          ai,
           contents: `Voici le contenu texte intégral extrait du CV (${fileName || 'document'}):\n\n${extractedText.slice(0, 120000)}`,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: cvImportExtractionSchema,
-            seed: 0,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
+          systemInstruction,
+          schema: cvImportExtractionSchema,
+          sourceLabel: fileName || 'text',
         });
       } else if (base64Data && (mimeType || lowerName.endsWith('.pdf'))) {
         const resolvedMime =
@@ -734,8 +899,8 @@ async function startServer() {
           return;
         }
         const ai = getAiClient();
-        response = await ai.models.generateContent({
-          model: MODEL_NAME,
+        rawParsed = await runCvExtractionWithRetryAndFallback({
+          ai,
           contents: {
             parts: [
               { inlineData: { mimeType: resolvedMime, data: base64Data } },
@@ -744,24 +909,14 @@ async function startServer() {
               },
             ],
           },
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: cvImportExtractionSchema,
-            seed: 0,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
+          systemInstruction,
+          schema: cvImportExtractionSchema,
+          sourceLabel: fileName || resolvedMime,
         });
       } else {
         res.status(400).json({ error: 'Aucun fichier ou texte fourni.' });
         return;
       }
-
-      const rawParsed = JSON.parse((response.text || '{}').trim()) as {
-        readable?: boolean;
-        unreadableReason?: string | null;
-        cvData?: Partial<CvData>;
-      };
 
       const cleanedCv = sanitizeExtractedCvPayload(rawParsed.cvData);
       if (rawParsed.readable === false || !hasAnyExtractedCvContent(cleanedCv)) {
@@ -776,9 +931,10 @@ async function startServer() {
 
       res.json({ cvData: cleanedCv });
     } catch (error) {
-      console.error('Erreur parse-cv:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Erreur lors de l’analyse du CV.',
+      console.error('[parse-cv] Échec définitif de l’analyse du CV:', error);
+      res.status(503).json({
+        errorCode: 'AI_SERVICE_BUSY',
+        error: CV_IMPORT_BUSY_MESSAGE,
       });
     }
   });

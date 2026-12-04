@@ -27,6 +27,7 @@ import {
   Tag,
   Trash2,
   Unlock,
+  Users,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import {
@@ -39,6 +40,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -83,6 +85,12 @@ import {
 } from '../lib/privateLinks';
 import { resolvePublicAppUrl } from '../lib/publicUrl';
 import {
+  DEFAULT_PUBLIC_STATS,
+  getExactTotalCvCount,
+  getSocialProofCopy,
+  sanitizeCommunityUrl,
+} from '../lib/publicStats';
+import {
   AdaptationLogEntry,
   AdaptationSettings,
   CommerceSettings,
@@ -92,9 +100,11 @@ import {
   HomeSettings,
   OfferItem,
   PrivateLinkDoc,
+  PublicStatsDoc,
   SlideItem,
   TemplateCategory,
   TemplateLayout,
+  UnlockedClientDoc,
   UserCvDoc,
 } from '../types/cv';
 
@@ -109,7 +119,7 @@ interface AdminDashboardProps {
   onBackPublic: () => void;
 }
 
-type AdminTab = 'links' | 'adaptations' | 'offers' | 'commerce' | 'templates' | 'home';
+type AdminTab = 'links' | 'clients' | 'adaptations' | 'offers' | 'commerce' | 'templates' | 'home';
 
 const LAYOUT_OPTIONS: { value: TemplateLayout; label: string }[] = [
   { value: 'classic-serif', label: 'Classique Serif' },
@@ -242,6 +252,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [loadingLogsKey, setLoadingLogsKey] = useState<string | null>(null);
   const [logsByTarget, setLogsByTarget] = useState<Record<string, AdaptationLogEntry[]>>({});
 
+  // Public Counter, Community URL & Admin Client List
+  const [publicStats, setPublicStats] = useState<PublicStatsDoc>(DEFAULT_PUBLIC_STATS);
+  const [unlockedClients, setUnlockedClients] = useState<UnlockedClientDoc[]>([]);
+  const [startingCvCountInput, setStartingCvCountInput] = useState<number>(0);
+  const [whatsappCommunityUrlInput, setWhatsappCommunityUrlInput] = useState<string>('');
+  const [savingPublicStats, setSavingPublicStats] = useState<boolean>(false);
+  const [publicStatsSavedMsg, setPublicStatsSavedMsg] = useState<string>('');
+  const [publicStatsErrorMsg, setPublicStatsErrorMsg] = useState<string>('');
+  const [clientSearch, setClientSearch] = useState<string>('');
+  const [syncingLegacyClients, setSyncingLegacyClients] = useState<boolean>(false);
+
   useEffect(() => {
     setHeroTitle(settings.heroTitle);
     setHeroSubtitle(settings.heroSubtitle);
@@ -340,9 +361,50 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       () => {}
     );
 
+    const unsubPublicStats = onSnapshot(
+      doc(db, 'stats', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<PublicStatsDoc>;
+          const normalized: PublicStatsDoc = {
+            startingCvCount:
+              typeof data.startingCvCount === 'number'
+                ? Math.max(0, Math.floor(data.startingCvCount))
+                : 0,
+            realCvCount:
+              typeof data.realCvCount === 'number'
+                ? Math.max(0, Math.floor(data.realCvCount))
+                : 0,
+            whatsappCommunityUrl:
+              typeof data.whatsappCommunityUrl === 'string' ? data.whatsappCommunityUrl : '',
+            updatedAt: data.updatedAt,
+          };
+          setPublicStats(normalized);
+          setStartingCvCountInput(normalized.startingCvCount);
+          setWhatsappCommunityUrlInput(normalized.whatsappCommunityUrl);
+        }
+      },
+      () => {}
+    );
+
+    const qClients = query(collection(db, 'clients'), orderBy('unlockedAt', 'desc'));
+    const unsubClients = onSnapshot(
+      qClients,
+      (snap) => {
+        const rows: UnlockedClientDoc[] = snap.docs.map((d) => ({
+          ...(d.data() as Omit<UnlockedClientDoc, 'id'>),
+          id: d.id,
+        }));
+        setUnlockedClients(rows);
+      },
+      () => {}
+    );
+
     return () => {
       unsubLinks();
       unsubCvs();
+      unsubPublicStats();
+      unsubClients();
     };
   }, [isVerifiedAdmin]);
 
@@ -688,13 +750,97 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const resolveTemplateDisplayName = (templateId: string): string => {
+    const found = templates.find((t) => t.id === templateId);
+    return (found?.name || templateId || 'Modèle Elite CV').slice(0, 100);
+  };
+
+  const unlockCvAtomically = async (params: {
+    sourceType: 'privateLink' | 'userCv';
+    sourceId: string;
+    clientName: string;
+    clientEmail: string;
+    templateId: string;
+  }) => {
+    const colName = params.sourceType === 'privateLink' ? 'privateLinks' : 'userCvs';
+    const prefix = params.sourceType === 'privateLink' ? 'pl_' : 'ucv_';
+    const clientDocId = `${prefix}${params.sourceId}`.slice(0, 128);
+    const safeName = (params.clientName || 'Client').trim().slice(0, 140) || 'Client';
+    const safeEmail = (params.clientEmail || '').trim().slice(0, 180);
+    const safeTemplateId = params.templateId || 'tpl-01';
+    const safeTemplateName = resolveTemplateDisplayName(safeTemplateId);
+
+    const targetRef = doc(db, colName, params.sourceId);
+    const clientRef = doc(db, 'clients', clientDocId);
+    const statsRef = doc(db, 'stats', 'public');
+
+    await runTransaction(db, async (tx) => {
+      const [targetSnap, clientSnap, statsSnap] = await Promise.all([
+        tx.get(targetRef),
+        tx.get(clientRef),
+        tx.get(statsRef),
+      ]);
+
+      const alreadyCounted =
+        Boolean(targetSnap.data()?.countedInStats) || clientSnap.exists();
+
+      tx.update(targetRef, {
+        status: 'unlocked',
+        countedInStats: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (!alreadyCounted) {
+        tx.set(clientRef, {
+          sourceType: params.sourceType,
+          sourceId: params.sourceId.slice(0, 128),
+          clientName: safeName,
+          clientEmail: safeEmail,
+          templateId: safeTemplateId.slice(0, 64),
+          templateName: safeTemplateName,
+          unlockedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const prevStart = statsSnap.exists()
+          ? Math.max(0, Math.floor(Number(statsSnap.data()?.startingCvCount) || 0))
+          : 0;
+        const prevReal = statsSnap.exists()
+          ? Math.max(0, Math.floor(Number(statsSnap.data()?.realCvCount) || 0))
+          : 0;
+        const prevUrl =
+          statsSnap.exists() && typeof statsSnap.data()?.whatsappCommunityUrl === 'string'
+            ? statsSnap.data().whatsappCommunityUrl
+            : '';
+
+        tx.set(statsRef, {
+          startingCvCount: prevStart,
+          realCvCount: prevReal + 1,
+          whatsappCommunityUrl: prevUrl,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+  };
+
   const handleToggleLock = async (link: PrivateLinkDoc) => {
     const nextStatus = link.status === 'unlocked' ? 'locked' : 'unlocked';
     try {
-      await updateDoc(doc(db, 'privateLinks', link.token), {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      if (nextStatus === 'unlocked') {
+        await unlockCvAtomically({
+          sourceType: 'privateLink',
+          sourceId: link.token,
+          clientName: link.clientName || link.cvData?.fullName || link.title || 'Client',
+          clientEmail: link.cvData?.email || '',
+          templateId: link.templateId,
+        });
+      } else {
+        await updateDoc(doc(db, 'privateLinks', link.token), {
+          status: 'locked',
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `privateLinks/${link.token}`);
     }
@@ -759,6 +905,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         revoked: false,
         expiresAt: nextExpiresAt,
         replacedFromToken: link.token,
+        countedInStats: Boolean(link.countedInStats) || link.status === 'unlocked',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -853,12 +1000,99 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleToggleUserCvLock = async (cvDoc: UserCvDoc) => {
     const nextStatus = cvDoc.status === 'unlocked' ? 'locked' : 'unlocked';
     try {
-      await updateDoc(doc(db, 'userCvs', cvDoc.id), {
-        status: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      if (nextStatus === 'unlocked') {
+        await unlockCvAtomically({
+          sourceType: 'userCv',
+          sourceId: cvDoc.id,
+          clientName: cvDoc.cvData?.fullName || cvDoc.title || 'Client',
+          clientEmail: cvDoc.cvData?.email || cvDoc.userEmail || '',
+          templateId: cvDoc.templateId,
+        });
+      } else {
+        await updateDoc(doc(db, 'userCvs', cvDoc.id), {
+          status: 'locked',
+          updatedAt: serverTimestamp(),
+        });
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `userCvs/${cvDoc.id}`);
+    }
+  };
+
+  const handleSavePublicStats = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPublicStatsSavedMsg('');
+    setPublicStatsErrorMsg('');
+
+    const rawUrl = whatsappCommunityUrlInput.trim();
+    const cleanedUrl = rawUrl ? sanitizeCommunityUrl(rawUrl) : '';
+    if (rawUrl && !cleanedUrl) {
+      setPublicStatsErrorMsg(
+        'Le lien WhatsApp doit commencer par https:// (ex : https://chat.whatsapp.com/...).'
+      );
+      return;
+    }
+
+    const nextStarting = Math.max(
+      0,
+      Math.min(10000000, Math.floor(Number(startingCvCountInput) || 0))
+    );
+
+    setSavingPublicStats(true);
+    try {
+      const statsRef = doc(db, 'stats', 'public');
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(statsRef);
+        const currentReal = snap.exists()
+          ? Math.max(0, Math.floor(Number(snap.data()?.realCvCount) || 0))
+          : 0;
+        tx.set(statsRef, {
+          startingCvCount: nextStarting,
+          realCvCount: currentReal,
+          whatsappCommunityUrl: cleanedUrl.slice(0, 500),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      setPublicStatsSavedMsg('Compteur et lien communauté enregistrés.');
+      setTimeout(() => setPublicStatsSavedMsg(''), 3000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'stats/public');
+    } finally {
+      setSavingPublicStats(false);
+    }
+  };
+
+  const handleSyncLegacyUnlockedClients = async () => {
+    setSyncingLegacyClients(true);
+    try {
+      const uncountedLinks = privateLinks.filter(
+        (l) => l.status === 'unlocked' && !l.countedInStats
+      );
+      const uncountedUserCvs = clientCvs.filter(
+        (c) => c.status === 'unlocked' && !c.countedInStats
+      );
+      for (const link of uncountedLinks) {
+        await unlockCvAtomically({
+          sourceType: 'privateLink',
+          sourceId: link.token,
+          clientName: link.clientName || link.cvData?.fullName || link.title || 'Client',
+          clientEmail: link.cvData?.email || '',
+          templateId: link.templateId,
+        });
+      }
+      for (const cvDoc of uncountedUserCvs) {
+        await unlockCvAtomically({
+          sourceType: 'userCv',
+          sourceId: cvDoc.id,
+          clientName: cvDoc.cvData?.fullName || cvDoc.title || 'Client',
+          clientEmail: cvDoc.cvData?.email || cvDoc.userEmail || '',
+          templateId: cvDoc.templateId,
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'clients');
+    } finally {
+      setSyncingLegacyClients(false);
     }
   };
 
@@ -1460,6 +1694,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="max-w-7xl mx-auto flex gap-2 overflow-x-auto no-scrollbar">
               {[
                 { id: 'links', label: `Liens privés (${privateLinks.length})`, icon: Link2 },
+                { id: 'clients', label: `Clients & Communauté (${unlockedClients.length})`, icon: Users },
                 {
                   id: 'adaptations',
                   label:
@@ -1956,6 +2191,218 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         )}
+
+        {/* TAB: CLIENTS & COMMUNITY SOCIAL PROOF */}
+        {activeTab === 'clients' && (() => {
+          const previewTotal =
+            Math.max(0, Math.floor(Number(startingCvCountInput) || 0)) +
+            publicStats.realCvCount;
+          const previewText = getSocialProofCopy(previewTotal);
+          const term = clientSearch.trim().toLowerCase();
+          const filteredClients = term
+            ? unlockedClients.filter(
+                (c) =>
+                  c.clientName.toLowerCase().includes(term) ||
+                  c.clientEmail.toLowerCase().includes(term) ||
+                  c.templateName.toLowerCase().includes(term)
+              )
+            : unlockedClients;
+
+          const uncountedLegacyCount =
+            privateLinks.filter((l) => l.status === 'unlocked' && !l.countedInStats).length +
+            clientCvs.filter((c) => c.status === 'unlocked' && !c.countedInStats).length;
+
+          const formatClientDate = (raw: unknown): string => {
+            const ms = parseTimestampMs(raw);
+            if (ms === null) return 'À l’instant';
+            return new Date(ms).toLocaleString('fr-FR', {
+              dateStyle: 'short',
+              timeStyle: 'short',
+            });
+          };
+
+          return (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Settings Form: Starting Counter & WhatsApp Community Link */}
+              <form
+                onSubmit={handleSavePublicStats}
+                className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <Users className="w-5 h-5 text-blue-700" />
+                  <h2 className="text-base font-bold text-slate-900 font-display">
+                    Compteur public & Communauté WhatsApp
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 border border-slate-200 p-3 text-center">
+                  <div>
+                    <p className="text-[11px] text-slate-500">Avant l’app</p>
+                    <p className="text-base font-bold text-slate-900 font-mono-tabular">
+                      {Math.max(0, Math.floor(Number(startingCvCountInput) || 0))}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Déverrouillés</p>
+                    <p className="text-base font-bold text-emerald-700 font-mono-tabular">
+                      {publicStats.realCvCount}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">Total affiché</p>
+                    <p className="text-base font-extrabold text-blue-700 font-mono-tabular">
+                      {getExactTotalCvCount({
+                        startingCvCount: Number(startingCvCountInput) || 0,
+                        realCvCount: publicStats.realCvCount,
+                      })}
+                    </p>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    CV réalisés avant l’application (réels uniquement)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000000}
+                    step={1}
+                    value={startingCvCountInput}
+                    onChange={(e) => setStartingCvCountInput(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono-tabular"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Nombre de départ exact ajouté aux CV déverrouillés sur la plateforme.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Lien du groupe ou de la chaîne WhatsApp de la communauté
+                  </label>
+                  <input
+                    type="url"
+                    value={whatsappCommunityUrlInput}
+                    onChange={(e) => setWhatsappCommunityUrlInput(e.target.value)}
+                    placeholder="https://chat.whatsapp.com/... ou https://whatsapp.com/channel/..."
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Si ce champ est vide, le bouton « Rejoindre la communauté » est masqué partout.
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-[#0F172A] text-white p-3 space-y-1.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-[#C9A24D]">
+                    Aperçu du bandeau public
+                  </p>
+                  <p className="text-xs font-medium">{previewText}</p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingPublicStats}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {savingPublicStats && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Enregistrer le compteur et le lien
+                </button>
+
+                {publicStatsSavedMsg && (
+                  <p className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
+                    {publicStatsSavedMsg}
+                  </p>
+                )}
+                {publicStatsErrorMsg && (
+                  <p className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+                    {publicStatsErrorMsg}
+                  </p>
+                )}
+              </form>
+
+              {/* Right Column: Private Admin Client List */}
+              <div className="lg:col-span-7 space-y-3">
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 font-display">
+                        Liste des clients déverrouillés ({filteredClients.length})
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Visible uniquement par l’administrateur. Aucun nom n’est affiché publiquement.
+                      </p>
+                    </div>
+                    <div className="relative w-full sm:w-64">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={clientSearch}
+                        onChange={(e) => setClientSearch(e.target.value)}
+                        placeholder="Nom, e-mail ou modèle..."
+                        className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-600"
+                      />
+                    </div>
+                  </div>
+
+                  {uncountedLegacyCount > 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-amber-900">
+                        {uncountedLegacyCount} CV déjà déverrouillé(s) avant la mise en place du compteur ne figure(nt) pas encore dans cette liste.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={syncingLegacyClients}
+                        onClick={() => void handleSyncLegacyUnlockedClients()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                      >
+                        {syncingLegacyClients && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Synchroniser maintenant
+                      </button>
+                    </div>
+                  )}
+
+                  {filteredClients.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-8 text-center">
+                      Aucun client déverrouillé enregistré pour le moment.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            <th className="py-2 pr-3">Nom</th>
+                            <th className="py-2 pr-3">E-mail</th>
+                            <th className="py-2 pr-3">Date</th>
+                            <th className="py-2">Modèle</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredClients.map((client) => (
+                            <tr key={client.id} className="hover:bg-slate-50/70">
+                              <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                                {client.clientName}
+                              </td>
+                              <td className="py-2.5 pr-3 text-slate-600">
+                                {client.clientEmail || '—'}
+                              </td>
+                              <td className="py-2.5 pr-3 text-slate-600 font-mono-tabular whitespace-nowrap">
+                                {formatClientDate(client.unlockedAt)}
+                              </td>
+                              <td className="py-2.5 text-slate-800 font-medium">
+                                {client.templateName}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* TAB: ADAPTATIONS & QUOTA MANAGEMENT */}
         {activeTab === 'adaptations' && (() => {

@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Menu,
+  MessageCircle,
   Search,
   Shield,
+  Sparkles,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -48,6 +50,12 @@ import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
 import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
+import {
+  DEFAULT_PUBLIC_STATS,
+  getExactTotalCvCount,
+  getSocialProofCopy,
+  sanitizeCommunityUrl,
+} from './lib/publicStats';
 import { sanitizeCvForFirestore } from './lib/exportCv';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
@@ -62,6 +70,7 @@ import {
   OfferItem,
   PaymentOrderDoc,
   PrivateLinkDoc,
+  PublicStatsDoc,
   UserCvDoc,
 } from './types/cv';
 
@@ -154,6 +163,14 @@ export default function App() {
   const [adaptationSettings, setAdaptationSettings] = useState<AdaptationSettings>(
     DEFAULT_ADAPTATION_SETTINGS
   );
+  const [publicStats, setPublicStats] = useState<PublicStatsDoc>(DEFAULT_PUBLIC_STATS);
+  const [socialBannerDismissed, setSocialBannerDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('elite_cv_social_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [offers, setOffers] = useState<OfferItem[]>(DEFAULT_OFFERS);
   const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
@@ -333,12 +350,32 @@ export default function App() {
       () => {}
     );
 
+    const unsubPublicStats = onSnapshot(
+      doc(db, 'stats', 'public'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<PublicStatsDoc>;
+          setPublicStats({
+            startingCvCount:
+              typeof data.startingCvCount === 'number' ? Math.max(0, Math.floor(data.startingCvCount)) : 0,
+            realCvCount:
+              typeof data.realCvCount === 'number' ? Math.max(0, Math.floor(data.realCvCount)) : 0,
+            whatsappCommunityUrl:
+              typeof data.whatsappCommunityUrl === 'string' ? data.whatsappCommunityUrl : '',
+            updatedAt: data.updatedAt,
+          });
+        }
+      },
+      () => {}
+    );
+
     return () => {
       unsubSettings();
       unsubCommerce();
       unsubAdaptations();
       unsubOffers();
       unsubTemplates();
+      unsubPublicStats();
     };
   }, []);
 
@@ -479,6 +516,7 @@ export default function App() {
   }): Promise<string | null> => {
     if (!user) return null;
     const cleanCv = sanitizeCvForFirestore(payload.cvData);
+    const safeUserEmail = user.email ? user.email.trim().slice(0, 180) : '';
     try {
       if (payload.id) {
         await updateDoc(doc(db, 'userCvs', payload.id), {
@@ -486,6 +524,7 @@ export default function App() {
           templateId: payload.templateId,
           accentColor: payload.accentColor,
           cvData: cleanCv,
+          ...(safeUserEmail ? { userEmail: safeUserEmail } : {}),
           ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
           ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
           ...(payload.offerId ? { offerId: payload.offerId } : {}),
@@ -500,10 +539,12 @@ export default function App() {
         accentColor: payload.accentColor,
         status: 'locked',
         cvData: cleanCv,
+        ...(safeUserEmail ? { userEmail: safeUserEmail } : {}),
         adaptationsRemaining: adaptationSettings.includedAdaptations,
         rechargesUsed: 0,
         unlimitedAdaptations: false,
         rechargeRequested: false,
+        countedInStats: false,
         ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
         ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
         ...(payload.offerId ? { offerId: payload.offerId } : {}),
@@ -637,6 +678,7 @@ export default function App() {
           templates={allTemplates}
           commerce={commerceSettings}
           adaptationSettings={adaptationSettings}
+          whatsappCommunityUrl={publicStats.whatsappCommunityUrl}
           user={user}
           initialTab={privateLinkInitialTab}
           onOpenAccount={(mode = 'login') => {
@@ -751,6 +793,9 @@ export default function App() {
   const activeSavedCvDoc = workspaceSavedId
     ? savedCvs.find((d) => d.id === workspaceSavedId) || null
     : null;
+  const totalCreatedCvs = getExactTotalCvCount(publicStats);
+  const socialProofMessage = getSocialProofCopy(totalCreatedCvs);
+  const safeCommunityUrl = sanitizeCommunityUrl(publicStats.whatsappCommunityUrl);
 
   return (
     <ErrorBoundary>
@@ -858,6 +903,48 @@ export default function App() {
           </nav>
         </header>
 
+        {/* THIN DISMISSIBLE SOCIAL PROOF BANNER (below home menu only) */}
+        {!workspaceOpen && !socialBannerDismissed && (
+          <div className="bg-[#0F172A] text-slate-100 border-b border-[#C9A24D]/35">
+            <div className="max-w-[1200px] mx-auto px-3 sm:px-4 py-1.5 sm:py-2 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Sparkles className="w-3.5 h-3.5 text-[#C9A24D] shrink-0" />
+                <p className="text-[11px] sm:text-xs font-medium text-slate-100 truncate">
+                  {socialProofMessage}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {safeCommunityUrl && (
+                  <a
+                    href={safeCommunityUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-bold text-[#0F172A] shadow-2xs active:scale-[0.98] transition-all duration-200 whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                    Rejoindre la communauté
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSocialBannerDismissed(true);
+                    try {
+                      sessionStorage.setItem('elite_cv_social_banner_dismissed', '1');
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  aria-label="Fermer le bandeau"
+                  className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#1E293B] transition-colors duration-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* MAIN CONTENT: HOME OR CV WORKSPACE */}
         {workspaceOpen ? (
           <CvWorkspace
@@ -868,6 +955,7 @@ export default function App() {
             offers={offers}
             commerce={commerceSettings}
             adaptationSettings={adaptationSettings}
+            whatsappCommunityUrl={publicStats.whatsappCommunityUrl}
             activeSavedCvDoc={activeSavedCvDoc}
             user={user}
             savedCvId={workspaceSavedId}
@@ -893,6 +981,8 @@ export default function App() {
             searchQuery={searchQuery}
             publicAppUrl={effectivePublicUrl}
             whatsappNumber={commerceSettings.whatsappNumber}
+            socialProofMessage={socialProofMessage}
+            communityUrl={safeCommunityUrl}
             onSelectTemplate={(id) => setSelectedTemplateId(id)}
             onStartWithTemplate={handleOpenTemplate}
             onOpenPricing={() => setPricingOpen(true)}
@@ -1065,6 +1155,7 @@ export default function App() {
           open={importOpen}
           onClose={() => setImportOpen(false)}
           onImported={handleImportedCv}
+          onStartManual={() => handleOpenTemplate(activeTemplate)}
         />
 
         <AccountModal

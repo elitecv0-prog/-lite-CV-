@@ -139,6 +139,8 @@
         "unlimitedAdaptations": { "type": "boolean" },
         "rechargeRequested": { "type": "boolean" },
         "rechargeRequestedAt": { "type": "string", "format": "date-time" },
+        "userEmail": { "type": "string", "maxLength": 180 },
+        "countedInStats": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -175,6 +177,7 @@
         "expiresAt": { "type": "string", "format": "date-time" },
         "replacedByToken": { "type": "string", "maxLength": 128 },
         "replacedFromToken": { "type": "string", "maxLength": 128 },
+        "countedInStats": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -242,6 +245,35 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "cvId", "offerId", "offerTitle", "priceLabel", "method", "createdAt"]
+    },
+    "PublicStats": {
+      "title": "PublicStats",
+      "description": "Compteur public des CV créés et lien de la communauté WhatsApp gérés par l'admin.",
+      "type": "object",
+      "properties": {
+        "startingCvCount": { "type": "number" },
+        "realCvCount": { "type": "number" },
+        "whatsappCommunityUrl": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["startingCvCount", "realCvCount", "whatsappCommunityUrl", "updatedAt"]
+    },
+    "UnlockedClient": {
+      "title": "UnlockedClient",
+      "description": "Enregistrement d'un client dont le CV a été déverrouillé (accessible uniquement à l'admin).",
+      "type": "object",
+      "properties": {
+        "sourceType": { "type": "string", "enum": ["privateLink", "userCv"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 140 },
+        "clientEmail": { "type": "string", "maxLength": 180 },
+        "templateId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "templateName": { "type": "string", "maxLength": 100 },
+        "unlockedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sourceType", "sourceId", "clientName", "clientEmail", "templateId", "templateName", "unlockedAt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -296,6 +328,14 @@
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/PaymentOrder" },
       "description": "Commandes de déblocage client."
+    },
+    "/stats/{statId}": {
+      "schema": { "$ref": "#/entities/PublicStats" },
+      "description": "Statistiques publiques (document public) en lecture seule pour les visiteurs."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/UnlockedClient" },
+      "description": "Liste des clients déverrouillés visible uniquement par l'administrateur."
     }
   }
 }
