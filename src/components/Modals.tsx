@@ -9,7 +9,6 @@ import {
   PenLine,
   RotateCcw,
   Share2,
-  Smartphone,
   Sparkles,
   Trash2,
   X,
@@ -24,6 +23,7 @@ import {
   translateAuthErrorFr,
 } from '../lib/auth';
 import { APP_VERSION } from '../lib/appVersion';
+import { normalizeCvFontSize } from '../lib/cvDensity';
 import { fileToBase64 } from '../lib/exportCv';
 import {
   getOfferPriceDisplay,
@@ -43,6 +43,7 @@ import {
   PromoQuoteResult,
   UserCvDoc,
 } from '../types/cv';
+import { BrandLogo } from './BrandLogo';
 import { ImportVerificationPanel } from './ImportVerificationPanel';
 
 /* -------------------- PRICING MODAL -------------------- */
@@ -636,6 +637,7 @@ function normalizeImportedCv(raw: Partial<CvData> | undefined): CvData {
     location: cleanImportedText(src.location),
     website: cleanImportedText(src.website),
     fontFamily: src.fontFamily || 'sans',
+    fontSize: normalizeCvFontSize(src.fontSize),
     summary: cleanImportedText(src.summary),
     experiences: Array.isArray(src.experiences)
       ? src.experiences
@@ -782,8 +784,8 @@ export const InstallModal: React.FC<{
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
       <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-6 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
-          <div className="flex items-center gap-2">
-            <Smartphone className="w-5 h-5 text-[#9A7420]" />
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size="sm" />
             <h2 className="text-base sm:text-lg font-bold text-[#0F172A] font-display">
               Installer Elite CV
             </h2>
@@ -941,15 +943,18 @@ export const AccountModal: React.FC<{
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
       <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-7 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
-          <div>
-            <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
-              {user ? 'Mon compte & Mes CV' : 'Compte client (facultatif)'}
-            </h2>
-            <p className="text-xs text-[#64748B] mt-0.5">
-              {user
-                ? user.email
-                : 'Retrouvez vos CV sur tous vos appareils ou téléchargez directement sans compte.'}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <BrandLogo size="md" />
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-bold text-[#0F172A] font-display">
+                {user ? 'Mon compte & Mes CV' : 'Compte client (facultatif)'}
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5 truncate">
+                {user
+                  ? user.email
+                  : 'Retrouvez vos CV sur tous vos appareils ou téléchargez directement sans compte.'}
+              </p>
+            </div>
           </div>
           <button
             type="button"

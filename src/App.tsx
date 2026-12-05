@@ -25,6 +25,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { AdminDashboard } from './components/AdminDashboard';
+import { BrandLogo } from './components/BrandLogo';
 import { ClientSpaceView } from './components/ClientSpaceView';
 import { CoverLetterWorkspace } from './components/CoverLetterWorkspace';
 import { CvWorkspace, DRAFT_STORAGE_KEY } from './components/CvWorkspace';
@@ -54,10 +55,12 @@ import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
 import {
+  isEnglishCvOffer,
   isRechargeOffer,
+  isValidPromoCodeFormat,
   mergeMissingDefaultOffers,
-  normalizePromoCode,
   resolveOfferKind,
+  sanitizePromoDisplayCode,
 } from './lib/pricing';
 import { sanitizePrivateToken } from './lib/privateLinks';
 import { copyTextToClipboard, PUBLIC_APP_URL, resolvePublicAppUrl } from './lib/publicUrl';
@@ -67,6 +70,7 @@ import {
   getSocialProofCopy,
   sanitizeCommunityUrl,
 } from './lib/publicStats';
+import { normalizeCvFontSize } from './lib/cvDensity';
 import { sanitizeCvForFirestore } from './lib/exportCv';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
 import {
@@ -106,7 +110,7 @@ function getInitialRoute(): {
   const rawCv = params.get('cv') || hashParams.get('cv') || '';
   const cv = sanitizePrivateToken(rawCv);
   const rawPromo = params.get('promo') || hashParams.get('promo') || '';
-  const promoCode = normalizePromoCode(rawPromo);
+  const promoCode = isValidPromoCodeFormat(rawPromo) ? sanitizePromoDisplayCode(rawPromo) : '';
 
   const adminParam = params.get('admin');
   const hashAdmin = window.location.hash === '#/admin';
@@ -134,6 +138,8 @@ const RESUME_AFTER_UPDATE_KEY = 'elite_cv_resume_after_update_v1';
 
 interface RestoredWorkspaceDraft {
   cv: CvData;
+  englishCv?: CvData | null;
+  displayLang?: 'fr' | 'en';
   templateId: string;
   accentColor?: string;
   stepIndex: number;
@@ -156,6 +162,8 @@ function consumeRestoredWorkspaceSession(): RestoredWorkspaceDraft | null {
     if (!draftRaw) return null;
     const draft = JSON.parse(draftRaw) as {
       cv?: CvData;
+      englishCv?: CvData | null;
+      displayLang?: 'fr' | 'en';
       templateId?: string;
       accentColor?: string;
       stepIndex?: number;
@@ -163,6 +171,8 @@ function consumeRestoredWorkspaceSession(): RestoredWorkspaceDraft | null {
     if (!draft?.cv) return null;
     return {
       cv: draft.cv,
+      englishCv: draft.englishCv || null,
+      displayLang: draft.displayLang === 'en' ? 'en' : 'fr',
       templateId: draft.templateId || BUILTIN_TEMPLATES[0].id,
       accentColor: draft.accentColor,
       stepIndex: typeof draft.stepIndex === 'number' ? draft.stepIndex : 0,
@@ -206,7 +216,7 @@ export default function App() {
       return initialRoute.promoCode;
     }
     try {
-      return normalizePromoCode(sessionStorage.getItem(PROMO_STORAGE_KEY) || '');
+      return sanitizePromoDisplayCode(sessionStorage.getItem(PROMO_STORAGE_KEY) || '');
     } catch {
       return '';
     }
@@ -283,8 +293,17 @@ export default function App() {
     restoredSession?.stepIndex || 0
   );
   const [workspaceOpenAdapt, setWorkspaceOpenAdapt] = useState<boolean>(false);
+  const [workspaceEntryMode, setWorkspaceEntryMode] = useState<'manual' | 'imported' | 'saved'>(
+    'manual'
+  );
   const [workspaceInitialOfferId, setWorkspaceInitialOfferId] = useState<string | undefined>(
     undefined
+  );
+  const [workspaceEnglishCv, setWorkspaceEnglishCv] = useState<CvData | null>(
+    restoredSession?.englishCv || null
+  );
+  const [workspaceDisplayLang, setWorkspaceDisplayLang] = useState<'fr' | 'en'>(
+    restoredSession?.displayLang || 'fr'
   );
   const [workspaceSessionKey, setWorkspaceSessionKey] = useState<number>(0);
 
@@ -366,7 +385,7 @@ export default function App() {
   }, []);
 
   const handlePromoChange = (code: string, quote: PromoQuoteResult | null) => {
-    const cleaned = normalizePromoCode(code);
+    const cleaned = sanitizePromoDisplayCode(quote?.valid && quote.code ? quote.code : code);
     setActivePromoCode(cleaned);
     setPromoQuote(quote);
     if (cleaned) {
@@ -736,12 +755,18 @@ export default function App() {
     templateId: string;
     accentColor: string;
     cvData: CvData;
+    englishCvData?: CvData | null;
+    activeDisplayLang?: 'fr' | 'en';
     coverLetter?: string;
     atsScore?: number;
     offerId?: string;
   }): Promise<string | null> => {
     if (!user) return null;
     const cleanCv = sanitizeCvForFirestore(payload.cvData);
+    const cleanEnglishCv = payload.englishCvData
+      ? sanitizeCvForFirestore(payload.englishCvData)
+      : undefined;
+    const fontSize = normalizeCvFontSize(cleanCv.fontSize);
     const safeUserEmail = user.email ? user.email.trim().slice(0, 180) : '';
     try {
       if (payload.id) {
@@ -749,7 +774,10 @@ export default function App() {
           title: payload.title,
           templateId: payload.templateId,
           accentColor: payload.accentColor,
+          fontSize,
           cvData: cleanCv,
+          ...(cleanEnglishCv ? { englishCvData: cleanEnglishCv } : {}),
+          ...(payload.activeDisplayLang ? { activeDisplayLang: payload.activeDisplayLang } : {}),
           ...(safeUserEmail ? { userEmail: safeUserEmail } : {}),
           ...(payload.coverLetter ? { coverLetter: payload.coverLetter } : {}),
           ...(typeof payload.atsScore === 'number' ? { atsScore: payload.atsScore } : {}),
@@ -763,8 +791,11 @@ export default function App() {
         title: payload.title,
         templateId: payload.templateId,
         accentColor: payload.accentColor,
+        fontSize,
         status: 'locked',
         cvData: cleanCv,
+        ...(cleanEnglishCv ? { englishCvData: cleanEnglishCv } : {}),
+        ...(payload.activeDisplayLang ? { activeDisplayLang: payload.activeDisplayLang } : {}),
         ...(safeUserEmail ? { userEmail: safeUserEmail } : {}),
         adaptationsRemaining: adaptationSettings.includedAdaptations,
         rechargesUsed: 0,
@@ -808,11 +839,26 @@ export default function App() {
     } catch {
       // ignore
     }
-    setWorkspaceCvData({ ...EMPTY_CV_DATA });
+    const chosenOffer = offerId ? offers.find((o) => o.id === offerId) : undefined;
+    const isEnglishChosen = Boolean(chosenOffer && isEnglishCvOffer(chosenOffer));
+    setWorkspaceCvData(
+      isEnglishChosen
+        ? {
+            ...EMPTY_CV_DATA,
+            cvFormat: 'international_en',
+            cvLanguage: 'en',
+            internationalZone: 'uk_europe',
+            pageFormat: 'a4',
+          }
+        : { ...EMPTY_CV_DATA }
+    );
+    setWorkspaceEnglishCv(null);
+    setWorkspaceDisplayLang('fr');
     setWorkspaceSavedId(null);
     setWorkspaceUnlocked(false);
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
+    setWorkspaceEntryMode('manual');
     setWorkspaceStepIndex(0);
     setWorkspaceOpenAdapt(false);
     setWorkspaceInitialOfferId(offerId);
@@ -827,12 +873,18 @@ export default function App() {
     } catch {
       // ignore
     }
-    setWorkspaceCvData(importedData);
+    setWorkspaceCvData({
+      ...importedData,
+      fontSize: normalizeCvFontSize(importedData.fontSize),
+    });
+    setWorkspaceEnglishCv(null);
+    setWorkspaceDisplayLang('fr');
     setWorkspaceSavedId(null);
     setWorkspaceUnlocked(false);
     setWorkspaceCoverLetter('');
     setWorkspaceAccentColor(undefined);
-    setWorkspaceStepIndex(10);
+    setWorkspaceEntryMode('imported');
+    setWorkspaceStepIndex(11);
     setWorkspaceOpenAdapt(false);
     setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
@@ -840,12 +892,20 @@ export default function App() {
 
   const handleOpenSavedCv = (cvDoc: UserCvDoc, openAdapt = false) => {
     setSelectedTemplateId(cvDoc.templateId);
-    setWorkspaceCvData(cvDoc.cvData);
+    setWorkspaceCvData({
+      ...cvDoc.cvData,
+      fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize),
+    });
+    setWorkspaceEnglishCv(cvDoc.englishCvData || null);
+    setWorkspaceDisplayLang(
+      cvDoc.activeDisplayLang === 'en' && cvDoc.englishCvData ? 'en' : 'fr'
+    );
     setWorkspaceSavedId(cvDoc.id);
     setWorkspaceUnlocked(cvDoc.status === 'unlocked');
     setWorkspaceCoverLetter(cvDoc.coverLetter || '');
     setWorkspaceAccentColor(cvDoc.accentColor);
-    setWorkspaceStepIndex(openAdapt ? 10 : 0);
+    setWorkspaceEntryMode('saved');
+    setWorkspaceStepIndex(openAdapt ? 10 : cvDoc.status === 'unlocked' ? 11 : 0);
     setWorkspaceOpenAdapt(openAdapt);
     setWorkspaceSessionKey((k) => k + 1);
     setWorkspaceOpen(true);
@@ -1157,9 +1217,7 @@ export default function App() {
               onClick={() => setWorkspaceOpen(false)}
               className="text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 font-display flex items-center gap-2.5 transition-opacity duration-200 hover:opacity-90"
             >
-              <span className="w-8 h-8 rounded-xl bg-[#0F172A] border border-[#C9A24D]/50 text-[#C9A24D] text-xs font-bold flex items-center justify-center shadow-xs">
-                EC
-              </span>
+              <BrandLogo size="md" />
               <span>Elite CV</span>
             </button>
 
@@ -1351,7 +1409,10 @@ export default function App() {
             initialAccentColor={workspaceAccentColor}
             initialStepIndex={workspaceStepIndex}
             initialOpenAdapt={workspaceOpenAdapt}
+            entryMode={workspaceEntryMode}
             initialOfferId={workspaceInitialOfferId}
+            initialEnglishCv={workspaceEnglishCv}
+            initialDisplayLang={workspaceDisplayLang}
             activePromoCode={activePromoCode}
             promoQuote={promoQuote}
             onPromoChange={handlePromoChange}
@@ -1401,10 +1462,8 @@ export default function App() {
             <div className="w-72 sm:w-80 bg-white border-l border-slate-200 h-full p-5 flex flex-col justify-between shadow-2xl">
               <div>
                 <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#0F172A] text-[#C9A24D] text-[10px] font-bold flex items-center justify-center font-display">
-                      EC
-                    </span>
+                  <div className="flex items-center gap-2.5">
+                    <BrandLogo size="sm" />
                     <span className="font-bold text-[#0F172A] font-display text-base">
                       Menu Elite CV
                     </span>

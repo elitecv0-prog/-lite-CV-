@@ -3,6 +3,7 @@ import { renderAsync } from 'docx-preview';
 import { toJpeg, toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './docxLayoutBuilder';
+import { normalizeCvFontSize } from './cvDensity';
 import { CvData } from '../types/cv';
 
 export function fileToBase64(file: File): Promise<string> {
@@ -177,39 +178,52 @@ export async function convertDocxFileToPdfFile(wordFile: File): Promise<File | n
   }
 }
 
-export async function downloadCvAsPdf(element: HTMLElement, fileName: string): Promise<void> {
+export async function downloadCvAsPdf(
+  element: HTMLElement,
+  fileName: string,
+  explicitPageFormat?: 'a4' | 'letter'
+): Promise<void> {
   const pageNodes = Array.from(element.querySelectorAll<HTMLElement>('[data-cv-page="true"]'));
   const targets = pageNodes.length > 0 ? pageNodes : [element];
+
+  const firstAttr = targets[0]?.getAttribute('data-page-format');
+  const firstPageFmt: 'a4' | 'letter' =
+    firstAttr === 'letter' || (!firstAttr && explicitPageFormat === 'letter') ? 'letter' : 'a4';
 
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: firstPageFmt,
   });
-
-  const pdfWidth = pdf.internal.pageSize.getWidth();
-  const pdfHeight = pdf.internal.pageSize.getHeight();
 
   for (let i = 0; i < targets.length; i++) {
     const node = targets[i];
+    const nodeAttr = node.getAttribute('data-page-format');
+    const nodeFmt: 'a4' | 'letter' =
+      nodeAttr === 'letter' || (!nodeAttr && firstPageFmt === 'letter') ? 'letter' : 'a4';
+    const pxW = nodeFmt === 'letter' ? 816 : 794;
+    const pxH = nodeFmt === 'letter' ? 1056 : 1123;
+
     const dataUrl = await toPng(node, {
       quality: 1,
       pixelRatio: 2.5,
-      width: 794,
-      height: 1123,
+      width: pxW,
+      height: pxH,
       backgroundColor: '#ffffff',
       cacheBust: true,
       style: {
         transform: 'scale(1)',
         transformOrigin: 'top left',
-        width: '794px',
-        height: '1123px',
+        width: `${pxW}px`,
+        height: `${pxH}px`,
       },
     });
     if (i > 0) {
-      pdf.addPage('a4', 'portrait');
+      pdf.addPage(nodeFmt, 'portrait');
     }
-    pdf.addImage(dataUrl, 'PNG', 0, 0, pdfWidth, pdfHeight, undefined, 'FAST');
+    const pageW = pdf.internal.pageSize.getWidth();
+    const pageH = pdf.internal.pageSize.getHeight();
+    pdf.addImage(dataUrl, 'PNG', 0, 0, pageW, pageH, undefined, 'FAST');
   }
 
   pdf.save(fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
@@ -240,6 +254,90 @@ export async function downloadCvAsWord(
 ): Promise<void> {
   const file = await buildWordFileFromCv(cv, accentHex, fileName, layoutMeta);
   triggerBlobDownload(file, file.name);
+}
+
+export interface ServerCvExportTarget {
+  targetType: 'userCv' | 'privateLink' | 'admin';
+  targetId: string;
+  idToken?: string;
+  variant?: 'primary' | 'english';
+}
+
+export async function verifyServerCvExport(
+  target: ServerCvExportTarget,
+  format: 'pdf' | 'word'
+): Promise<{ authorized: boolean; error?: string }> {
+  const res = await fetch('/api/cv/verify-export', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(target.idToken ? { Authorization: `Bearer ${target.idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      targetType: target.targetType,
+      targetId: target.targetId,
+      format,
+      ...(target.variant ? { variant: target.variant } : {}),
+    }),
+  });
+  const json = (await res.json().catch(() => null)) as {
+    authorized?: boolean;
+    error?: string;
+  } | null;
+  if (!res.ok || !json?.authorized) {
+    return {
+      authorized: false,
+      error: json?.error || 'Déblocage requis avant le téléchargement sans filigrane.',
+    };
+  }
+  return { authorized: true };
+}
+
+export async function downloadServerProtectedWord(params: {
+  target: ServerCvExportTarget;
+  cv: CvData;
+  accentHex: string;
+  fileName: string;
+  layoutMeta?: DocxLayoutMeta;
+}): Promise<void> {
+  const res = await fetch('/api/cv/export-word', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(params.target.idToken ? { Authorization: `Bearer ${params.target.idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      targetType: params.target.targetType,
+      targetId: params.target.targetId,
+      ...(params.target.variant ? { variant: params.target.variant } : {}),
+      fileName: params.fileName,
+      cvData: sanitizeCvForFirestore(params.cv),
+      layoutMeta: {
+        accentHex: params.accentHex,
+        ...params.layoutMeta,
+      },
+    }),
+  });
+
+  const json = (await res.json().catch(() => null)) as {
+    ok?: boolean;
+    base64Data?: string;
+    mimeType?: string;
+    fileName?: string;
+    error?: string;
+  } | null;
+
+  if (!res.ok || !json?.ok || !json?.base64Data) {
+    throw new Error(
+      json?.error || 'Déblocage requis avant de générer le fichier Word sans filigrane.'
+    );
+  }
+
+  downloadBase64File(
+    json.base64Data,
+    json.mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    json.fileName || (params.fileName.endsWith('.docx') ? params.fileName : `${params.fileName}.docx`)
+  );
 }
 
 export function sanitizeCvForFirestore(cv: CvData): CvData {
@@ -278,6 +376,19 @@ export function sanitizeCvForFirestore(cv: CvData): CvData {
   }
   if (cv.fontFamily) {
     cleaned.fontFamily = cv.fontFamily;
+  }
+  cleaned.fontSize = normalizeCvFontSize(cv.fontSize);
+  if (cv.cvFormat === 'canada' || cv.cvFormat === 'international_en' || cv.cvFormat === 'fr_afrique') {
+    cleaned.cvFormat = cv.cvFormat;
+  }
+  if (cv.cvLanguage === 'fr' || cv.cvLanguage === 'en') {
+    cleaned.cvLanguage = cv.cvLanguage;
+  }
+  if (cv.internationalZone === 'usa' || cv.internationalZone === 'uk_europe') {
+    cleaned.internationalZone = cv.internationalZone;
+  }
+  if (cv.pageFormat === 'a4' || cv.pageFormat === 'letter') {
+    cleaned.pageFormat = cv.pageFormat;
   }
   if (Array.isArray(cv.skillLevels) && cv.skillLevels.length > 0) {
     cleaned.skillLevels = cv.skillLevels.map((s) => ({

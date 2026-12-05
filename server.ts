@@ -557,8 +557,9 @@ function getServerPromoSecret(): string {
 function normalizePromoCodeServer(raw: string): string {
   return String(raw || '')
     .trim()
-    .toUpperCase()
-    .replace(/\s+/g, '');
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
 }
 
 function computePromoHmac(normalizedCode: string): string {
@@ -662,6 +663,10 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
             typeof decoded.includeAdaptations === 'boolean'
               ? decoded.includeAdaptations
               : undefined,
+          includeEnglishCv:
+            typeof decoded.includeEnglishCv === 'boolean'
+              ? decoded.includeEnglishCv
+              : undefined,
           badgeLabel:
             typeof decoded.badgeLabel === 'string' && decoded.badgeLabel.trim()
               ? decoded.badgeLabel.trim()
@@ -723,7 +728,8 @@ async function evaluatePromoServer(params: {
   clientKey: string;
   offers: OfferItem[];
 }): Promise<ServerPromoEvaluation> {
-  const code = normalizePromoCodeServer(params.rawCode);
+  const trimmedDisplay = String(params.rawCode || '').trim();
+  const code = normalizePromoCodeServer(trimmedDisplay);
   const hmacHex = code ? computePromoHmac(code) : '';
   const clientHash = computeClientHash(params.clientKey || 'anon');
   const requestedOffer =
@@ -733,7 +739,7 @@ async function evaluatePromoServer(params: {
 
   const baseResult: ServerPromoEvaluation = {
     valid: false,
-    code,
+    code: trimmedDisplay,
     hmacHex,
     clientHash,
     statsExists: false,
@@ -748,10 +754,10 @@ async function evaluatePromoServer(params: {
     offerPrices: {},
   };
 
-  if (!/^[A-Z0-9_-]{2,40}$/.test(code)) {
+  if (trimmedDisplay.length < 1 || trimmedDisplay.length > 60 || !code) {
     return {
       ...baseResult,
-      error: 'Format de code promo invalide (lettres, chiffres, tirets uniquement).',
+      error: 'Le code promo doit contenir entre 1 et 60 caractères.',
     };
   }
 
@@ -767,6 +773,8 @@ async function evaluatePromoServer(params: {
   }
 
   const lookup = lookupSnap.data;
+  const displayCode = String(lookup.code || trimmedDisplay).trim().slice(0, 60) || trimmedDisplay;
+  baseResult.code = displayCode;
   if (lookup.active === false) {
     return { ...baseResult, error: 'Ce code promo a été désactivé.' };
   }
@@ -955,12 +963,12 @@ async function evaluatePromoServer(params: {
         clientStatsUpdateTime,
         currentClientUsesCount,
         offerPrices,
-        error: `Le code promo ${code} ne s’applique pas à l’offre « ${requestedOffer.title} ».`,
+        error: `Le code promo ${displayCode} ne s’applique pas à l’offre « ${requestedOffer.title} ».`,
       };
     }
     return {
       valid: true,
-      code,
+      code: displayCode,
       hmacHex,
       clientHash,
       statsExists,
@@ -997,7 +1005,7 @@ async function evaluatePromoServer(params: {
 
   return {
     valid: true,
-    code,
+    code: displayCode,
     hmacHex,
     clientHash,
     statsExists,
@@ -2292,39 +2300,247 @@ async function startServer() {
 
   app.post('/api/ai/improve-text', async (req: Request, res: Response) => {
     try {
-      const { section, text, context } = req.body as {
+      const { section, fieldLabel, text, context, targetRole, cvFormat, cvLanguage } = req.body as {
         section?: string;
+        fieldLabel?: string;
         text?: string;
         context?: string;
+        targetRole?: string;
+        cvFormat?: string;
+        cvLanguage?: string;
       };
       if (!text || text.trim().length < 3) {
         res.status(400).json({ error: 'Saisissez d’abord un texte à améliorer.' });
         return;
       }
 
-      const ai = getAiClient();
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: `Rubrique du CV : ${section || 'Contenu'}\nContexte du candidat : ${context || ''}\nTexte original :\n${text.slice(0, 4000)}`,
-        config: {
-          systemInstruction:
-            "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.",
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              improvedText: { type: Type.STRING },
-            },
-          },
-        },
-      });
+      const isEnglishTarget =
+        cvLanguage === 'en' ||
+        cvFormat === 'international_en' ||
+        (cvFormat === 'canada' && cvLanguage !== 'fr');
+      const isCanadaFr = cvFormat === 'canada' && cvLanguage === 'fr';
+      const resolvedSection = section || fieldLabel || 'Contenu';
+      const resolvedContext = context || targetRole || '';
 
-      const result = JSON.parse((response.text || '{}').trim());
-      res.json(result);
+      const systemInstruction = isEnglishTarget
+        ? 'You are an expert North American and international English resume writer. Rewrite and polish the provided resume text so it is concise, ATS-friendly, impact-driven, and starts experience bullet points with strong action verbs while keeping every user-provided metric intact. NEVER invent experiences, metrics, diplomas, or companies. Preserve the exact input format (line-separated bullets or comma-separated list). Return JSON with improvedText.'
+        : isCanadaFr
+        ? "Tu es un rédacteur expert de CV professionnels pour le Canada francophone. Reformule et améliore le texte fourni pour qu'il soit clair, compatible ATS, orienté résultats et qu'il commence les points d'expérience par des verbes d'action précis, sans inventer de fausses données ni de chiffres. Garde exactement le même format (liste par sauts de ligne ou par virgules). Réponds uniquement en JSON."
+        : "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.";
+
+      const ai = getAiClient();
+      const result = await runAiJsonWithRetryAndFallback<{ improvedText?: string }>({
+        ai,
+        contents: `Rubrique du CV : ${resolvedSection}\nContexte du candidat : ${resolvedContext}\nTexte original :\n${text.slice(0, 4000)}`,
+        systemInstruction,
+        schema: {
+          type: Type.OBJECT,
+          properties: {
+            improvedText: { type: Type.STRING },
+          },
+          required: ['improvedText'],
+        },
+        sourceLabel: resolvedSection,
+        timeoutMs: 25000,
+        logTag: '[improve-text]',
+      });
+      res.json({ improvedText: cleanNullableString(result.improvedText) || text });
     } catch (error) {
       console.error('Erreur improve-text:', error);
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Erreur lors de l’amélioration du texte.',
+      res.status(503).json({
+        error:
+          "Le service d'amélioration IA est momentanément très sollicité. Réessayez dans un instant.",
+      });
+    }
+  });
+
+  app.post('/api/ai/translate-cv', async (req: Request, res: Response) => {
+    try {
+      const { cvData, targetFormat, targetZone } = req.body as {
+        cvData?: Partial<CvData>;
+        targetFormat?: 'canada' | 'international_en';
+        targetZone?: 'usa' | 'uk_europe';
+      };
+
+      if (!cvData || typeof cvData !== 'object') {
+        res.status(400).json({ error: 'Données du CV manquantes pour la traduction.' });
+        return;
+      }
+
+      const resolvedFormat = targetFormat === 'international_en' ? 'international_en' : 'canada';
+      const resolvedZone =
+        resolvedFormat === 'international_en'
+          ? targetZone === 'usa'
+            ? 'usa'
+            : 'uk_europe'
+          : undefined;
+      const resolvedPageFormat =
+        resolvedFormat === 'canada' || resolvedZone === 'usa' ? 'letter' : 'a4';
+
+      const sourcePayload = {
+        fullName: cleanNullableString(cvData.fullName),
+        headline: cleanNullableString(cvData.headline),
+        email: cleanNullableString(cvData.email),
+        phone: cleanNullableString(cvData.phone),
+        location: cleanNullableString(cvData.location),
+        website: cleanNullableString(cvData.website),
+        summary: cleanNullableString(cvData.summary),
+        experiences: Array.isArray(cvData.experiences) ? cvData.experiences : [],
+        education: Array.isArray(cvData.education) ? cvData.education : [],
+        skills: Array.isArray(cvData.skills) ? cvData.skills : [],
+        qualities: Array.isArray(cvData.qualities) ? cvData.qualities : [],
+        languages: Array.isArray(cvData.languages) ? cvData.languages : [],
+        certifications: Array.isArray(cvData.certifications) ? cvData.certifications : [],
+        projects: Array.isArray(cvData.projects) ? cvData.projects : [],
+        interests: Array.isArray(cvData.interests) ? cvData.interests : [],
+      };
+
+      const ai = getAiClient();
+      const rawTranslated = await runAiJsonWithRetryAndFallback<Partial<CvData>>({
+        ai,
+        contents: `Target style: ${
+          resolvedFormat === 'canada'
+            ? 'Canada (English, Letter, ATS-friendly)'
+            : resolvedZone === 'usa'
+            ? 'USA (English, Letter, ATS-friendly)'
+            : 'UK / Europe (English, A4, ATS-friendly)'
+        }\n\nSource CV JSON:\n${JSON.stringify(sourcePayload).slice(0, 22000)}`,
+        systemInstruction: [
+          'You are a senior bilingual (French -> English) executive resume translator specializing in Canadian, US, UK, and international ATS resumes.',
+          'STRICT HONESTY & FIDELITY RULES (ZERO INVENTION):',
+          '- Translate ONLY the information present in the source CV into natural, idiomatic professional English.',
+          '- NEVER invent any experience, job title, company, diploma, certification, number, percentage, or metric that is not in the source CV.',
+          '- Keep company names, school names, and proper nouns intact.',
+          "- For local francophone diplomas (e.g. BTS, Licence, Master, BAC), keep the original degree title and add a brief parenthetical English equivalent if clear (e.g., \"Licence en Gestion (Bachelor's degree equivalent)\").",
+          '- Format all period strings cleanly in English (e.g., "Jan 2022 – Present", "2019 – 2021").',
+          '- Rewrite experience highlight bullets so each begins with a strong English action verb while keeping 100% of the candidate’s real facts and metrics.',
+          '- If a source field or list is empty, return empty string or empty array.',
+          'Return strict JSON matching the schema.',
+        ].join('\n'),
+        schema: {
+          type: Type.OBJECT,
+          properties: {
+            fullName: { type: Type.STRING },
+            headline: { type: Type.STRING },
+            email: { type: Type.STRING },
+            phone: { type: Type.STRING },
+            location: { type: Type.STRING },
+            website: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            experiences: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  role: { type: Type.STRING },
+                  company: { type: Type.STRING },
+                  period: { type: Type.STRING },
+                  location: { type: Type.STRING },
+                  highlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['role', 'company', 'period', 'location', 'highlights'],
+              },
+            },
+            education: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  degree: { type: Type.STRING },
+                  school: { type: Type.STRING },
+                  period: { type: Type.STRING },
+                  details: { type: Type.STRING },
+                },
+                required: ['degree', 'school', 'period', 'details'],
+              },
+            },
+            skills: { type: Type.ARRAY, items: { type: Type.STRING } },
+            qualities: { type: Type.ARRAY, items: { type: Type.STRING } },
+            languages: { type: Type.ARRAY, items: { type: Type.STRING } },
+            certifications: { type: Type.ARRAY, items: { type: Type.STRING } },
+            projects: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  role: { type: Type.STRING },
+                  period: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                },
+                required: ['title', 'role', 'period', 'description'],
+              },
+            },
+            interests: { type: Type.ARRAY, items: { type: Type.STRING } },
+          },
+          required: [
+            'fullName',
+            'headline',
+            'summary',
+            'experiences',
+            'education',
+            'skills',
+            'languages',
+            'certifications',
+          ],
+        },
+        sourceLabel: sourcePayload.headline || sourcePayload.fullName || 'translate-cv',
+        timeoutMs: 35000,
+        logTag: '[translate-cv]',
+      });
+
+      const translatedCv: CvData = {
+        fullName: cleanNullableString(rawTranslated.fullName) || sourcePayload.fullName,
+        headline: cleanNullableString(rawTranslated.headline) || sourcePayload.headline,
+        email: sourcePayload.email || cleanNullableString(rawTranslated.email),
+        phone: sourcePayload.phone || cleanNullableString(rawTranslated.phone),
+        location: cleanNullableString(rawTranslated.location) || sourcePayload.location,
+        website: sourcePayload.website || cleanNullableString(rawTranslated.website),
+        fontFamily: cvData.fontFamily || 'sans',
+        fontSize: cvData.fontSize || 12,
+        cvFormat: resolvedFormat,
+        cvLanguage: 'en',
+        ...(resolvedZone ? { internationalZone: resolvedZone } : {}),
+        pageFormat: resolvedPageFormat,
+        summary: cleanNullableString(rawTranslated.summary),
+        experiences: Array.isArray(rawTranslated.experiences)
+          ? rawTranslated.experiences.map((e) => ({
+              role: cleanNullableString(e?.role),
+              company: cleanNullableString(e?.company),
+              period: cleanNullableString(e?.period),
+              location: cleanNullableString(e?.location),
+              highlights: cleanStringArray(e?.highlights),
+            }))
+          : [],
+        education: Array.isArray(rawTranslated.education)
+          ? rawTranslated.education.map((ed) => ({
+              degree: cleanNullableString(ed?.degree),
+              school: cleanNullableString(ed?.school),
+              period: cleanNullableString(ed?.period),
+              details: cleanNullableString(ed?.details),
+            }))
+          : [],
+        skills: cleanStringArray(rawTranslated.skills),
+        qualities: cleanStringArray(rawTranslated.qualities),
+        languages: cleanStringArray(rawTranslated.languages),
+        certifications: cleanStringArray(rawTranslated.certifications),
+        projects: Array.isArray(rawTranslated.projects)
+          ? rawTranslated.projects.map((p) => ({
+              title: cleanNullableString(p?.title),
+              role: cleanNullableString(p?.role),
+              period: cleanNullableString(p?.period),
+              description: cleanNullableString(p?.description),
+            }))
+          : [],
+        interests: cleanStringArray(rawTranslated.interests),
+      };
+
+      res.json({ translatedCv });
+    } catch (error) {
+      console.error('[translate-cv] Erreur définitive:', error);
+      res.status(503).json({
+        error:
+          'Le service de traduction IA est momentanément très sollicité. Réessayez dans un instant.',
       });
     }
   });
@@ -2811,9 +3027,12 @@ async function startServer() {
     const list = Array.isArray(codes) ? codes : [];
     const hashes: Record<string, string> = {};
     for (const raw of list.slice(0, 50)) {
-      const normalized = normalizePromoCodeServer(raw);
-      if (/^[A-Z0-9_-]{2,40}$/.test(normalized)) {
-        hashes[normalized] = computePromoHmac(normalized);
+      const trimmed = String(raw || '').trim();
+      const normalized = normalizePromoCodeServer(trimmed);
+      if (trimmed.length >= 1 && trimmed.length <= 60 && normalized.length >= 1) {
+        const hex = computePromoHmac(normalized);
+        hashes[trimmed] = hex;
+        hashes[normalized] = hex;
       }
     }
     res.json({ hashes });
@@ -3246,6 +3465,206 @@ async function startServer() {
     }
   });
 
+  async function verifyAuthoritativeCvUnlock(
+    req: Request,
+    targetType: string | undefined,
+    targetId: string | undefined,
+    variant?: string
+  ): Promise<{ authorized: boolean; statusCode: number; error?: string }> {
+    const isAdmin = await verifyAdminRequest(req);
+    if (isAdmin) {
+      return { authorized: true, statusCode: 200 };
+    }
+
+    const cleanType = String(targetType || '').trim();
+    const cleanId = String(targetId || '').trim();
+    const requireEnglishUnlock = variant === 'english';
+    if (!cleanId || (cleanType !== 'userCv' && cleanType !== 'privateLink')) {
+      return {
+        authorized: false,
+        statusCode: 403,
+        error: 'Déblocage requis avant de générer un document sans filigrane.',
+      };
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    if (cleanType === 'userCv') {
+      if (!idToken) {
+        return {
+          authorized: false,
+          statusCode: 401,
+          error: 'Connexion requise pour vérifier le déblocage de votre CV.',
+        };
+      }
+      const adminApp = getFirebaseAdminApp();
+      if (!adminApp) {
+        return {
+          authorized: false,
+          statusCode: 500,
+          error: 'Service de vérification indisponible.',
+        };
+      }
+      let callerUid = '';
+      try {
+        const decoded = await getAdminAuth(adminApp).verifyIdToken(idToken);
+        callerUid = decoded.uid;
+      } catch {
+        return {
+          authorized: false,
+          statusCode: 401,
+          error: 'Session expirée. Veuillez vous reconnecter.',
+        };
+      }
+
+      const docRes = await firestoreGetDoc(`userCvs/${encodeURIComponent(cleanId)}`, idToken);
+      if (!docRes.exists || !docRes.data) {
+        return {
+          authorized: false,
+          statusCode: 404,
+          error: 'CV introuvable pour vérification de déblocage.',
+        };
+      }
+      if (String(docRes.data.userId || '') !== callerUid) {
+        return {
+          authorized: false,
+          statusCode: 403,
+          error: 'Accès non autorisé à ce CV.',
+        };
+      }
+      if (docRes.data.status !== 'unlocked') {
+        return {
+          authorized: false,
+          statusCode: 403,
+          error: 'Ce CV doit être débloqué avant le téléchargement sans filigrane.',
+        };
+      }
+      if (requireEnglishUnlock && docRes.data.englishCvUnlocked !== true) {
+        return {
+          authorized: false,
+          statusCode: 403,
+          error: 'L’option CV en anglais doit être débloquée avant le téléchargement sans filigrane.',
+        };
+      }
+      return { authorized: true, statusCode: 200 };
+    }
+
+    // privateLink verification
+    const docRes = await firestoreGetDoc(
+      `privateLinks/${encodeURIComponent(cleanId)}`,
+      idToken || undefined
+    );
+    if (!docRes.exists || !docRes.data) {
+      return {
+        authorized: false,
+        statusCode: 404,
+        error: 'Lien privé introuvable.',
+      };
+    }
+    if (docRes.data.revoked === true) {
+      return {
+        authorized: false,
+        statusCode: 403,
+        error: 'Ce lien privé a été révoqué.',
+      };
+    }
+    if (docRes.data.expiresAt) {
+      const expMs = Date.parse(String(docRes.data.expiresAt));
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        return {
+          authorized: false,
+          statusCode: 403,
+          error: 'Ce lien privé a expiré.',
+        };
+      }
+    }
+    if (docRes.data.status !== 'unlocked') {
+      return {
+        authorized: false,
+        statusCode: 403,
+        error: 'Ce CV doit être débloqué avant le téléchargement sans filigrane.',
+      };
+    }
+    if (requireEnglishUnlock && docRes.data.englishCvUnlocked !== true) {
+      return {
+        authorized: false,
+        statusCode: 403,
+        error: 'L’option CV en anglais doit être débloquée avant le téléchargement sans filigrane.',
+      };
+    }
+    return { authorized: true, statusCode: 200 };
+  }
+
+  app.post('/api/cv/verify-export', async (req: Request, res: Response) => {
+    try {
+      const { targetType, targetId, variant } = req.body as {
+        targetType?: string;
+        targetId?: string;
+        format?: string;
+        variant?: string;
+      };
+      const check = await verifyAuthoritativeCvUnlock(req, targetType, targetId, variant);
+      if (!check.authorized) {
+        res.status(check.statusCode).json({
+          authorized: false,
+          error: check.error || 'Déblocage requis avant téléchargement sans filigrane.',
+        });
+        return;
+      }
+      res.json({ authorized: true, watermarkFree: true });
+    } catch (error) {
+      console.error('[verify-export] Erreur:', error);
+      res.status(500).json({
+        authorized: false,
+        error: 'Impossible de vérifier le statut de déblocage côté serveur.',
+      });
+    }
+  });
+
+  app.post('/api/cv/export-word', async (req: Request, res: Response) => {
+    try {
+      const { targetType, targetId, variant, cvData, layoutMeta, fileName } = req.body as {
+        targetType?: string;
+        targetId?: string;
+        variant?: string;
+        cvData?: CvData;
+        layoutMeta?: DocxLayoutMeta;
+        fileName?: string;
+      };
+      const check = await verifyAuthoritativeCvUnlock(req, targetType, targetId, variant);
+      if (!check.authorized) {
+        res.status(check.statusCode).json({
+          ok: false,
+          error: check.error || 'Déblocage requis avant de générer le fichier Word.',
+        });
+        return;
+      }
+      if (!cvData || typeof cvData !== 'object') {
+        res.status(400).json({ ok: false, error: 'Données du CV manquantes.' });
+        return;
+      }
+
+      const docxDoc = buildLayoutPreservingDocxDocument(cvData, layoutMeta || {});
+      const docxBuffer = await Packer.toBuffer(docxDoc);
+      const baseName = sanitizeOutputBaseName(fileName || cvData.fullName || 'mon-cv-elite');
+      const finalFileName = `${baseName}.docx`;
+
+      res.json({
+        ok: true,
+        fileName: finalFileName,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        base64Data: docxBuffer.toString('base64'),
+      });
+    } catch (error) {
+      console.error('[export-word] Erreur:', error);
+      res.status(500).json({
+        ok: false,
+        error: 'Impossible de générer le document Word pour le moment.',
+      });
+    }
+  });
+
   app.use((req: Request, res: Response, next) => {
     if (
       req.path === '/' ||
@@ -3269,11 +3688,48 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    const escapeAttr = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const sendPatchedIndexHtml = (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      const indexFile = path.join(distPath, 'index.html');
+      try {
+        let html = fs.readFileSync(indexFile, 'utf8');
+        const envPublic = process.env.PUBLIC_APP_URL || process.env.APP_URL || '';
+        const forwardedHost = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
+        const inferred = forwardedHost ? `https://${forwardedHost}` : '';
+        const baseUrl = toPublicHttpsUrl(envPublic) || toPublicHttpsUrl(inferred);
+        if (baseUrl) {
+          const absOgImg = escapeAttr(`${baseUrl}/og-image.png?v=2`);
+          const absUrl = escapeAttr(baseUrl);
+          html = html
+            .replace(/content="\/og-image\.png\?v=2"/g, `content="${absOgImg}"`)
+            .replace(/"\/og-image\.png\?v=2"/g, `"${absOgImg}"`)
+            .replace(
+              '<meta property="og:site_name" content="Elite CV" />',
+              `<meta property="og:site_name" content="Elite CV" />\n    <meta property="og:url" content="${absUrl}/" />`
+            );
+        }
+        res.type('html').send(html);
+      } catch {
+        res.sendFile(indexFile);
+      }
+    };
+
+    app.get(['/', '/index.html'], sendPatchedIndexHtml);
     app.use(
       express.static(distPath, {
+        index: false,
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath);
-          if (filePath.endsWith('.html') || base === 'sw.js' || base === 'manifest.json') {
+          if (
+            filePath.endsWith('.html') ||
+            base === 'sw.js' ||
+            base === 'manifest.json' ||
+            base === 'apple-touch-icon.png' ||
+            base.startsWith('favicon-')
+          ) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
@@ -3283,12 +3739,7 @@ async function startServer() {
         },
       })
     );
-    app.get('*', (_req: Request, res: Response) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    app.get('*', sendPatchedIndexHtml);
   }
 
   app.listen(PORT, '0.0.0.0', () => {

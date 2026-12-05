@@ -22,6 +22,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { ACCENT_PALETTE, DEFAULT_OFFERS } from '../data/templates';
+import { BrandLogo } from './BrandLogo';
 import {
   buildEmptyCoverLetterForm,
   downloadCoverLetterAsPdf,
@@ -579,6 +580,7 @@ export const CoverLetterWorkspace: React.FC<CoverLetterWorkspaceProps> = ({
               <ArrowLeft className="w-4 h-4" />
               Accueil
             </button>
+            <BrandLogo size="md" />
             <div>
               <h1 className="text-base sm:text-lg font-bold text-[#0F172A] leading-tight">
                 Studio Lettre de Motivation

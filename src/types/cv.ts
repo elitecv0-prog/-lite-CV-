@@ -21,6 +21,16 @@ export type TemplateLayout =
 
 export type CvFontFamily = 'sans' | 'serif' | 'display';
 
+export type CvFontSize = 10 | 11 | 12 | 13 | 14 | 16;
+
+export type CvFormat = 'fr_afrique' | 'canada' | 'international_en';
+
+export type CvLanguage = 'fr' | 'en';
+
+export type InternationalZone = 'usa' | 'uk_europe';
+
+export type CvPageFormat = 'a4' | 'letter';
+
 export type CurrencyCode = 'FCFA' | 'EUR' | 'USD';
 
 export interface CommerceSettings {
@@ -65,6 +75,11 @@ export interface CvData {
   website: string;
   photoDataUrl?: string;
   fontFamily?: CvFontFamily;
+  fontSize?: CvFontSize;
+  cvFormat?: CvFormat;
+  cvLanguage?: CvLanguage;
+  internationalZone?: InternationalZone;
+  pageFormat?: CvPageFormat;
   summary: string;
   experiences: CvExperience[];
   education: CvEducation[];
@@ -107,7 +122,7 @@ export interface HomeSettings {
   updatedAt?: unknown;
 }
 
-export type OfferKind = 'cv' | 'cover_letter' | 'pack' | 'full_pack' | 'other';
+export type OfferKind = 'cv' | 'cover_letter' | 'pack' | 'full_pack' | 'english_cv' | 'other';
 
 export type CoverLetterLayout =
   | 'classic'
@@ -129,6 +144,7 @@ export interface OfferItem {
   includeCoverLetter: boolean;
   includeInterviewPrep?: boolean;
   includeAdaptations?: boolean;
+  includeEnglishCv?: boolean;
   badgeLabel?: string;
   offerKind?: OfferKind;
   sortOrder: number;
@@ -155,6 +171,7 @@ export interface OfferBackupSnapshotItem {
   includeCoverLetter: boolean;
   includeInterviewPrep?: boolean;
   includeAdaptations?: boolean;
+  includeEnglishCv?: boolean;
   badgeLabel?: string;
   offerKind?: OfferKind;
   sortOrder: number;
@@ -200,6 +217,7 @@ export interface UserCvDoc {
   accentColor: string;
   status: 'locked' | 'unlocked';
   offerId?: string;
+  fontSize?: CvFontSize;
   cvData: CvData;
   coverLetter?: string;
   coverLetterLayout?: CoverLetterLayout;
@@ -213,6 +231,9 @@ export interface UserCvDoc {
   countedInStats?: boolean;
   includedCoverLetterUnlocked?: boolean;
   interviewUnlocked?: boolean;
+  englishCvData?: CvData;
+  englishCvUnlocked?: boolean;
+  activeDisplayLang?: CvLanguage;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -227,6 +248,7 @@ export interface PrivateLinkDoc {
   offerId?: string;
   offerLabel?: string;
   priceLabel?: string;
+  fontSize?: CvFontSize;
   cvData: CvData;
   coverLetter?: string;
   coverLetterLayout?: CoverLetterLayout;
@@ -249,6 +271,9 @@ export interface PrivateLinkDoc {
   countedInStats?: boolean;
   includedCoverLetterUnlocked?: boolean;
   interviewUnlocked?: boolean;
+  englishCvData?: CvData;
+  englishCvUnlocked?: boolean;
+  activeDisplayLang?: CvLanguage;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

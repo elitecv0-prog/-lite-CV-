@@ -17,8 +17,10 @@ import {
 } from 'lucide-react';
 import { getSampleCvForTemplate } from '../data/templates';
 import { APP_VERSION } from '../lib/appVersion';
+import { getTemplateCanadaStatus } from '../lib/cvFormat';
 import { buildWhatsAppUrl } from '../lib/pricing';
 import { CvTemplate, HomeSettings, TemplateCategory } from '../types/cv';
+import { BrandLogo } from './BrandLogo';
 import { CvRenderer } from './CvRenderer';
 import { TemplatePreviewThumb } from './TemplatePreviewThumb';
 
@@ -203,6 +205,9 @@ const CvFullscreenZoomModal: React.FC<CvFullscreenZoomModalProps> = ({
           <p className="text-[11px] text-slate-300 truncate hidden sm:block">
             {template.category} · {template.tag}
             {template.hasPhoto && !template.tag.toLowerCase().includes('photo') ? ' · Avec photo' : ''}
+            {getTemplateCanadaStatus(template).status === 'recommended'
+              ? ' · Recommandé pour le Canada'
+              : ''}
           </p>
         </div>
 
@@ -773,6 +778,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   ? ' · Avec photo'
                   : ''}
               </p>
+              {getTemplateCanadaStatus(activeTemplate).status === 'recommended' && (
+                <span className="mt-1 inline-flex items-center rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                  Recommandé pour le Canada
+                </span>
+              )}
 
               <div className="mt-2 sm:mt-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2 w-full">
                 <button
@@ -817,10 +827,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="max-w-[1200px] mx-auto px-4 lg:px-6 py-8 grid grid-cols-1 md:grid-cols-12 gap-8">
           {/* Brand + Description + Share/Install */}
           <div className="md:col-span-5 space-y-3">
-            <div className="flex items-center gap-2.5 text-white">
-              <span className="w-8 h-8 rounded-xl bg-[#1E293B] border border-[#C9A24D]/50 text-[#C9A24D] text-xs font-bold flex items-center justify-center font-display">
-                EC
-              </span>
+            <div className="flex items-center gap-3 text-white">
+              <BrandLogo size="md" variant="dark" />
               <span className="text-lg font-bold tracking-tight font-display">Elite CV</span>
             </div>
             <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-md">

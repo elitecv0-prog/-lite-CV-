@@ -1,27 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Camera,
-  Check,
-  CheckCircle2,
-  Download,
-  Edit3,
-  FileText,
-  Home,
-  LayoutDashboard,
-  Loader2,
-  Lock,
-  Mail,
-  MessageCircle,
-  Palette,
-  Plus,
-  RefreshCw,
-  Save,
-  Sparkles,
-  Trash2,
-  UserPlus,
-  X,
-} from 'lucide-react';
+import { AlertCircle, Camera, Check, CheckCircle2, Download, Edit3, FileText, Home, Languages, LayoutDashboard, Loader2, Lock, Mail, MessageCircle, Palette, RefreshCw, Save, Sparkles, UserPlus, X } from 'lucide-react';
 import { User } from 'firebase/auth';
+import { BrandLogo } from './BrandLogo';
 import {
   addDoc,
   collection,
@@ -33,22 +13,21 @@ import {
 } from 'firebase/firestore';
 import { ACCENT_PALETTE, EMPTY_CV_DATA } from '../data/templates';
 import { isAdminEmail, signInWithGoogleSmart, translateAuthErrorFr } from '../lib/auth';
-import { layoutToDocxMeta } from '../lib/cvDensity';
+import { layoutToDocxMeta, normalizeCvFontSize } from '../lib/cvDensity';
+import {
+  CV_FORMAT_PHOTO_NOTICE,
+  getTemplateCanadaStatus,
+  normalizeCvFormat,
+} from '../lib/cvFormat';
 import {
   downloadBase64File,
   downloadCvAsPdf,
-  downloadCvAsWord,
+  downloadServerProtectedWord,
   sanitizeCvForFirestore,
   triggerBlobDownload,
+  verifyServerCvExport,
 } from '../lib/exportCv';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import {
-  LANGUAGE_LEVEL_OPTIONS,
-  LANGUAGE_SUGGESTIONS,
-  LanguageEntry,
-  buildLanguageRowsFromCv,
-  formatLanguageEntry,
-} from '../lib/languageUtils';
 import {
   buildEmptyCoverLetterForm,
   downloadCoverLetterAsPdf,
@@ -61,6 +40,7 @@ import {
   findOfferByIdOrAlias,
   formatCurrencyAmount,
   getDefaultCvOffer,
+  isEnglishCvOffer,
   isFullPackOffer,
   isPackWithCoverLetter,
 } from '../lib/pricing';
@@ -76,6 +56,7 @@ import {
   CoverLetterLayout,
   CvData,
   CvFontFamily,
+  CvFontSize,
   CvTemplate,
   InterviewSettings,
   JobAdaptationProposal,
@@ -85,7 +66,11 @@ import {
   UnlockedFileDoc,
 } from '../types/cv';
 import { COVER_LETTER_TEMPLATES, CoverLetterRenderer } from './CoverLetterRenderer';
+import { CvFormatSelector } from './CvFormatSelector';
 import { CvRenderer } from './CvRenderer';
+import { EnglishTranslationModal } from './EnglishTranslationModal';
+import { FontSizeSelector } from './FontSizeSelector';
+import { FullCvSectionEditor } from './FullCvSectionEditor';
 import { JobAdaptationPanel } from './JobAdaptationPanel';
 import { PhotoCropModal, getTemplatePhotoShape } from './PhotoCropModal';
 import { getOrCreateGuestKey, PromoCodeInput } from './PromoCodeInput';
@@ -163,8 +148,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   const [draftTemplateId, setDraftTemplateId] = useState(templates[0]?.id || 'tpl-01');
   const [draftAccentColor, setDraftAccentColor] = useState('#1D4ED8');
   const [draftCoverLetter, setDraftCoverLetter] = useState('');
-  const [languageRows, setLanguageRows] = useState<LanguageEntry[]>([{ name: '', level: '' }]);
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  const [previewFontSize, setPreviewFontSize] = useState<CvFontSize | null>(null);
+  const [englishCvDraft, setEnglishCvDraft] = useState<CvData | null>(null);
+  const [displayLang, setDisplayLang] = useState<'fr' | 'en'>('fr');
+  const [englishModalOpen, setEnglishModalOpen] = useState(false);
+  const [checkoutTargetMode, setCheckoutTargetMode] = useState<'default' | 'english'>('default');
 
   // Invitation banner state
   const [inviteDismissed, setInviteDismissed] = useState(false);
@@ -175,6 +164,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   const [rawPhotoForCrop, setRawPhotoForCrop] = useState<string | null>(null);
 
   const [exporting, setExporting] = useState<'pdf' | 'word' | null>(null);
+  const [exportError, setExportError] = useState('');
   const [savingEdits, setSavingEdits] = useState(false);
   const [savedNotice, setSavedNotice] = useState('');
   const [lockedNotice, setLockedNotice] = useState('');
@@ -237,13 +227,38 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
             setLinkDoc(data);
             if (!initializedFromDocRef.current || !hasUnsavedEditsRef.current) {
               initializedFromDocRef.current = true;
-              setDraftCv(data.cvData || EMPTY_CV_DATA);
+              const incomingCv = data.cvData || EMPTY_CV_DATA;
+              setDraftCv({
+                ...incomingCv,
+                fontSize: normalizeCvFontSize(data.fontSize ?? incomingCv.fontSize),
+              });
               setDraftTitle(data.title || '');
               setDraftTemplateId(data.templateId || templates[0]?.id || 'tpl-01');
               setDraftAccentColor(data.accentColor || '#1D4ED8');
               setDraftCoverLetter(data.coverLetter || '');
               setLetterLayout(data.coverLetterLayout || 'classic');
-              setLanguageRows(buildLanguageRowsFromCv(data.cvData?.languages || []));
+              let restoredEn: CvData | null = data.englishCvData || null;
+              let restoredLang: 'fr' | 'en' =
+                data.activeDisplayLang === 'en' && restoredEn ? 'en' : 'fr';
+              if (!restoredEn) {
+                try {
+                  const localRaw = localStorage.getItem(`elite_cv_pl_en_${normalizedToken}`);
+                  if (localRaw) {
+                    const parsedLocal = JSON.parse(localRaw) as {
+                      englishCv?: CvData;
+                      displayLang?: 'fr' | 'en';
+                    };
+                    if (parsedLocal?.englishCv) {
+                      restoredEn = parsedLocal.englishCv;
+                      if (parsedLocal.displayLang === 'en') restoredLang = 'en';
+                    }
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+              setEnglishCvDraft(restoredEn);
+              setDisplayLang(restoredLang);
             }
           }
         }
@@ -313,9 +328,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
   if (loading) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F8FAFC] p-6">
-        <Loader2 className="w-8 h-8 text-[#9A7420] animate-spin" />
-        <p className="mt-3 text-sm font-medium text-[#64748B]">Chargement de votre CV...</p>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F8FAFC] p-6">
+        <BrandLogo size="xl" />
+        <div className="flex items-center gap-2">
+          <Loader2 className="w-5 h-5 text-[#9A7420] animate-spin" />
+          <p className="text-sm font-medium text-[#64748B]">Chargement de votre CV...</p>
+        </div>
       </div>
     );
   }
@@ -328,9 +346,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] p-6">
         <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200/90 p-6 sm:p-7 text-center shadow-lg space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-[#0F172A] text-[#C9A24D] flex items-center justify-center mx-auto">
-            <Lock className="w-5 h-5" />
-          </div>
+          <BrandLogo size="lg" className="mx-auto" />
           <div className="space-y-1.5">
             <h1 className="text-lg font-bold text-[#0F172A] font-display">
               Ce lien n’est plus valide
@@ -370,12 +386,24 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   }
 
   const isUnlocked = linkDoc.status === 'unlocked';
-  const displayedCv = isUnlocked ? draftCv : linkDoc.cvData;
+  const englishUnlocked = Boolean(linkDoc.englishCvUnlocked);
+  const displayedCv = isUnlocked
+    ? draftCv
+    : {
+        ...linkDoc.cvData,
+        fontSize: previewFontSize ?? normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize),
+      };
+  const isViewingEnglish = displayLang === 'en' && Boolean(englishCvDraft);
+  const renderedCv = isViewingEnglish && englishCvDraft ? englishCvDraft : displayedCv;
+  const effectiveUnlocked = isViewingEnglish ? englishUnlocked : isUnlocked;
+  const formatMeta = normalizeCvFormat(renderedCv);
+
   const displayedTemplateId = isUnlocked ? draftTemplateId : linkDoc.templateId;
   const displayedAccentColor = isUnlocked ? draftAccentColor : linkDoc.accentColor;
   const activeTemplate =
     templates.find((t) => t.id === displayedTemplateId) || templates[0];
   const activePhotoShape = getTemplatePhotoShape(activeTemplate.layout);
+  const activeTemplateCanadaStatus = getTemplateCanadaStatus(activeTemplate);
 
   const updateDraftCv = (updater: (prev: CvData) => CvData) => {
     setDraftCv((prev) => updater(prev));
@@ -387,16 +415,24 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     nextTitle: string,
     nextTemplateId: string,
     nextAccentColor: string,
-    nextCoverLetter?: string
+    nextCoverLetter?: string,
+    nextEnglishCv?: CvData | null,
+    nextDisplayLang?: 'fr' | 'en'
   ) => {
     if (!isUnlocked) return;
     setSavingEdits(true);
     try {
+      const cleanCv = sanitizeCvForFirestore(nextCv);
+      const effectiveEnglish = nextEnglishCv !== undefined ? nextEnglishCv : englishCvDraft;
+      const effectiveLang = nextDisplayLang !== undefined ? nextDisplayLang : displayLang;
       await updateDoc(doc(db, 'privateLinks', normalizedToken), {
         title: (nextTitle || linkDoc.title || `CV — ${linkDoc.clientName}`).trim(),
         templateId: nextTemplateId,
         accentColor: nextAccentColor,
-        cvData: sanitizeCvForFirestore(nextCv),
+        fontSize: normalizeCvFontSize(cleanCv.fontSize),
+        cvData: cleanCv,
+        ...(effectiveEnglish ? { englishCvData: sanitizeCvForFirestore(effectiveEnglish) } : {}),
+        activeDisplayLang: effectiveLang === 'en' && effectiveEnglish ? 'en' : 'fr',
         ...(typeof nextCoverLetter === 'string' && nextCoverLetter
           ? { coverLetter: nextCoverLetter }
           : {}),
@@ -412,6 +448,22 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
       setSavingEdits(false);
     }
   };
+
+  // Debounced auto-save when unlocked CV is modified
+  useEffect(() => {
+    if (!isUnlocked || !hasUnsavedEdits || savingEdits) return;
+    const timer = window.setTimeout(() => {
+      void persistUnlockedChanges(
+        draftCv,
+        draftTitle,
+        draftTemplateId,
+        draftAccentColor,
+        draftCoverLetter
+      );
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isUnlocked, hasUnsavedEdits, draftCv, draftTitle, draftTemplateId, draftAccentColor, draftCoverLetter]);
 
   const handleSaveAllEdits = async () => {
     await persistUnlockedChanges(
@@ -523,50 +575,101 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   };
 
   // Unlimited free re-downloads reflecting latest edits once unlocked
-  const shouldUseLiveExport = Boolean(linkDoc.clientEditedAt) || hasUnsavedEdits;
+  const fontSizeChanged =
+    normalizeCvFontSize(displayedCv.fontSize) !==
+    normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize);
+  const shouldUseLiveExport =
+    isViewingEnglish || Boolean(linkDoc.clientEditedAt) || hasUnsavedEdits || fontSizeChanged;
+  const exportVariant: 'primary' | 'english' = isViewingEnglish ? 'english' : 'primary';
 
   const handleDownloadPdf = async () => {
-    if (!isUnlocked) {
-      setLockedNotice(
-        'Téléchargement protégé : effectuez le règlement ci-dessous puis contactez votre conseiller pour déverrouiller les versions PDF et Word sans filigrane.'
-      );
+    setExportError('');
+    if (!effectiveUnlocked) {
+      if (isViewingEnglish) {
+        setCheckoutTargetMode('english');
+        setLockedNotice(
+          'Version anglaise protégée : réglez l’offre CV en anglais ci-dessous ou contactez votre conseiller pour télécharger la version anglaise sans filigrane.'
+        );
+      } else {
+        setCheckoutTargetMode('default');
+        setLockedNotice(
+          'Téléchargement protégé : effectuez le règlement ci-dessous puis contactez votre conseiller pour déverrouiller les versions PDF et Word sans filigrane.'
+        );
+      }
       paymentBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     setExporting('pdf');
     try {
-      const fileSlug = `${draftTitle || linkDoc.title || 'mon-cv'}.pdf`;
+      const idToken = user ? await user.getIdToken() : undefined;
+      await verifyServerCvExport(
+        { targetType: 'privateLink', targetId: normalizedToken, idToken, variant: exportVariant },
+        'pdf'
+      );
+      const fileSlug = `${draftTitle || linkDoc.title || 'mon-cv'}${isViewingEnglish ? '-EN' : ''}.pdf`;
       if (!shouldUseLiveExport && pdfFile && (pdfFile.storageUrl || pdfFile.base64Data)) {
         await downloadFromStoredDoc(pdfFile);
       } else if (cvRef.current) {
         await downloadCvAsPdf(cvRef.current, fileSlug);
       }
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'Téléchargement PDF refusé : ce lien doit être débloqué.'
+      );
     } finally {
       setExporting(null);
     }
   };
 
   const handleDownloadWord = async () => {
-    if (!isUnlocked) {
-      setLockedNotice(
-        'Téléchargement protégé : effectuez le règlement ci-dessous puis contactez votre conseiller pour déverrouiller les versions PDF et Word sans filigrane.'
-      );
+    setExportError('');
+    if (!effectiveUnlocked) {
+      if (isViewingEnglish) {
+        setCheckoutTargetMode('english');
+        setLockedNotice(
+          'Version anglaise protégée : réglez l’offre CV en anglais ci-dessous ou contactez votre conseiller pour télécharger la version anglaise sans filigrane.'
+        );
+      } else {
+        setCheckoutTargetMode('default');
+        setLockedNotice(
+          'Téléchargement protégé : effectuez le règlement ci-dessous puis contactez votre conseiller pour déverrouiller les versions PDF et Word sans filigrane.'
+        );
+      }
       paymentBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     setExporting('word');
     try {
-      const fileSlug = `${draftTitle || linkDoc.title || 'mon-cv'}.docx`;
+      const idToken = user ? await user.getIdToken() : undefined;
+      await verifyServerCvExport(
+        { targetType: 'privateLink', targetId: normalizedToken, idToken, variant: exportVariant },
+        'word'
+      );
+      const fileSlug = `${draftTitle || linkDoc.title || 'mon-cv'}${isViewingEnglish ? '-EN' : ''}.docx`;
       if (!shouldUseLiveExport && wordFile && (wordFile.storageUrl || wordFile.base64Data)) {
         await downloadFromStoredDoc(wordFile);
       } else {
-        await downloadCvAsWord(
-          displayedCv,
-          displayedAccentColor,
-          fileSlug,
-          layoutToDocxMeta(activeTemplate.layout, displayedAccentColor, displayedCv)
-        );
+        await downloadServerProtectedWord({
+          target: {
+            targetType: 'privateLink',
+            targetId: normalizedToken,
+            idToken,
+            variant: exportVariant,
+          },
+          cv: renderedCv,
+          accentHex: displayedAccentColor,
+          fileName: fileSlug,
+          layoutMeta: layoutToDocxMeta(activeTemplate.layout, displayedAccentColor, renderedCv),
+        });
       }
+    } catch (err) {
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'Téléchargement Word refusé : ce lien doit être débloqué.'
+      );
     } finally {
       setExporting(null);
     }
@@ -574,7 +677,11 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
   const normalizedOfferLabel = (linkDoc.offerLabel || '').trim().toLowerCase();
   const nonArchivedOffers = offers.filter((o) => !o.archived);
-  const matchedOffer =
+  const englishCvOffer = nonArchivedOffers.find((o) => o.active !== false && isEnglishCvOffer(o));
+  const englishOfferPriceText = englishCvOffer
+    ? formatCurrencyAmount(englishCvOffer.priceAmount, commerce.primaryCurrency)
+    : '';
+  const baseMatchedOffer =
     findOfferByIdOrAlias(nonArchivedOffers, linkDoc.offerId) ||
     nonArchivedOffers.find((o) => o.title.trim().toLowerCase() === normalizedOfferLabel) ||
     (normalizedOfferLabel.includes('complet')
@@ -584,6 +691,10 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         nonArchivedOffers.find((o) => isPackWithCoverLetter(o))
       : getDefaultCvOffer(nonArchivedOffers)) ||
     nonArchivedOffers[0];
+  const matchedOffer =
+    (checkoutTargetMode === 'english' || (isViewingEnglish && !englishUnlocked)) && englishCvOffer
+      ? englishCvOffer
+      : baseMatchedOffer;
 
   const activeOfferQuote =
     promoQuote?.valid && matchedOffer && promoQuote.offerPrices?.[matchedOffer.id]?.applicable
@@ -594,13 +705,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   );
   const effectivePriceLabel = activeOfferQuote
     ? formatCurrencyAmount(activeOfferQuote.appliedPriceAmount, commerce.primaryCurrency)
+    : matchedOffer && matchedOffer.id === englishCvOffer?.id
+    ? formatCurrencyAmount(matchedOffer.priceAmount, commerce.primaryCurrency)
     : linkDoc.priceLabel ||
       (matchedOffer
         ? formatCurrencyAmount(matchedOffer.priceAmount, commerce.primaryCurrency)
         : '');
 
-  const handleCheckoutPrivateLink = async () => {
-    if (!matchedOffer) return;
+  const handleCheckoutPrivateLink = async (overrideOffer?: OfferItem) => {
+    const targetOffer = overrideOffer || matchedOffer;
+    if (!targetOffer) return;
     setCheckoutError('');
     setCheckoutBusy(true);
     try {
@@ -615,7 +729,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         body: JSON.stringify({
           targetType: 'privateLink',
           targetId: normalizedToken,
-          offerId: matchedOffer.id,
+          offerId: targetOffer.id,
           promoCode: promoQuote?.valid ? promoQuote.code : undefined,
           guestKey,
           clientName: linkDoc.clientName || 'Client Elite CV',
@@ -641,11 +755,11 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
       const appliedText = formatCurrencyAmount(
         typeof createdOrder.appliedPriceAmount === 'number'
           ? createdOrder.appliedPriceAmount
-          : activeOfferQuote?.appliedPriceAmount ?? matchedOffer.priceAmount,
+          : activeOfferQuote?.appliedPriceAmount ?? targetOffer.priceAmount,
         commerce.primaryCurrency
       );
       const promoLine = createdOrder.promoCode ? `\nCode promo : ${createdOrder.promoCode}` : '';
-      const msg = `Bonjour Elite CV, je suis ${linkDoc.clientName}. Voici la preuve de paiement pour débloquer mon CV « ${linkDoc.title} ».\nMontant à régler : ${appliedText}${promoLine}\nCommande : ${createdOrder.id}`;
+      const msg = `Bonjour Elite CV, je suis ${linkDoc.clientName}. Voici la preuve de paiement pour débloquer « ${targetOffer.title} » (${linkDoc.title}).\nMontant à régler : ${appliedText}${promoLine}\nCommande : ${createdOrder.id}`;
       const waUrl = buildWhatsAppUrl(commerce.whatsappNumber, msg);
       setCreatedOrderLink({
         orderId: createdOrder.id,
@@ -791,13 +905,16 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
       {/* Focused Private Client Header */}
       <header className="bg-white border-b border-slate-200/90 shadow-[0_1px_12px_rgba(15,23,42,0.04)] px-4 py-3">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <span className="text-lg font-bold tracking-tight text-[#0F172A] font-display">
-              Elite CV
-            </span>
-            <p className="text-xs text-[#64748B]">
-              Espace privé de <strong className="text-[#0F172A]">{linkDoc.clientName}</strong>
-            </p>
+          <div className="flex items-center gap-2.5">
+            <BrandLogo size="md" />
+            <div>
+              <span className="text-lg font-bold tracking-tight text-[#0F172A] font-display">
+                Elite CV
+              </span>
+              <p className="text-xs text-[#64748B]">
+                Espace privé de <strong className="text-[#0F172A]">{linkDoc.clientName}</strong>
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -970,6 +1087,33 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     </p>
                   </div>
                 </div>
+                <FontSizeSelector
+                  value={displayedCv.fontSize}
+                  onChange={(size) => setPreviewFontSize(size)}
+                />
+
+                <div className="rounded-xl border border-[#C9A24D]/45 bg-[#FFFDF7] p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
+                      <Languages className="w-3.5 h-3.5 text-[#9A7420]" />
+                      Traduction IA en anglais
+                    </p>
+                    <p className="text-[11px] text-[#64748B] mt-0.5">
+                      {englishCvDraft
+                        ? 'Relisez ou ajustez votre version anglaise avant téléchargement.'
+                        : 'Traduisez fidèlement votre CV en anglais (aperçu avec filigrane avant paiement).'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEnglishModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] px-3 py-1.5 text-xs font-bold text-[#C9A24D] shrink-0"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    {englishCvDraft ? 'Modifier EN' : 'Traduire en anglais'}
+                  </button>
+                </div>
+
                 <div className="space-y-2 pt-2 border-t border-slate-100">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <button
@@ -1009,7 +1153,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                 {(linkDoc.offerLabel || effectivePriceLabel) && (
                   <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex items-center justify-between text-xs">
                     <span className="font-medium text-[#64748B]">
-                      {linkDoc.offerLabel || matchedOffer?.title || 'Offre convenue'}
+                      {matchedOffer?.id === englishCvOffer?.id
+                        ? matchedOffer.title
+                        : linkDoc.offerLabel || matchedOffer?.title || 'Offre convenue'}
                     </span>
                     <div className="text-right font-mono-tabular">
                       {hasPromoDiscount && linkDoc.priceLabel && (
@@ -1106,6 +1252,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                 </div>
 
                 {/* Primary Unlimited PDF & Word Download Buttons */}
+                {exportError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-700" />
+                    <span>{exportError}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
                   <button
                     type="button"
@@ -1115,10 +1267,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   >
                     {exporting === 'pdf' ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    ) : (
+                    ) : effectiveUnlocked ? (
                       <Download className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Lock className="w-4 h-4 shrink-0" />
                     )}
-                    Télécharger en PDF
+                    {isViewingEnglish ? 'Télécharger PDF (EN)' : 'Télécharger en PDF'}
                   </button>
                   <button
                     type="button"
@@ -1128,11 +1282,85 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   >
                     {exporting === 'word' ? (
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    ) : (
+                    ) : effectiveUnlocked ? (
                       <FileText className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Lock className="w-4 h-4 shrink-0" />
                     )}
-                    Télécharger en Word
+                    {isViewingEnglish ? 'Télécharger Word (EN)' : 'Télécharger en Word'}
                   </button>
+                </div>
+
+                {/* English Translation Card on Unlocked Private Link */}
+                <div className="rounded-xl border border-[#C9A24D]/45 bg-[#FFFDF7] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-[#0F172A] flex items-center gap-1.5">
+                        <Languages className="w-3.5 h-3.5 text-[#9A7420]" />
+                        Traduction IA en anglais
+                      </p>
+                      <p className="text-[11px] text-[#64748B] mt-0.5 leading-relaxed">
+                        {englishUnlocked
+                          ? 'Version anglaise débloquée — téléchargements PDF et Word (EN) illimités.'
+                          : englishCvDraft
+                          ? `Version anglaise prête (aperçu avec filigrane). Déblocage : ${englishOfferPriceText || 'offre CV en anglais'}.`
+                          : 'Générez une version anglaise complète et relisez chaque champ avant validation.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEnglishModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] hover:bg-[#1E293B] px-3 py-1.5 text-xs font-bold text-[#C9A24D] shrink-0"
+                    >
+                      <Languages className="w-3.5 h-3.5" />
+                      {englishCvDraft ? 'Modifier EN' : 'Traduire en anglais'}
+                    </button>
+                  </div>
+                  {englishCvDraft && !englishUnlocked && englishCvOffer && (
+                    <div
+                      ref={checkoutTargetMode === 'english' ? paymentBoxRef : undefined}
+                      className="rounded-xl border border-amber-200 bg-white p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#0F172A]">{englishCvOffer.title}</span>
+                        <span className="font-bold text-[#9A7420] font-mono-tabular">
+                          {effectivePriceLabel || englishOfferPriceText}
+                        </span>
+                      </div>
+                      <PromoCodeInput
+                        offer={englishCvOffer}
+                        commerce={commerce}
+                        activePromoCode={activePromoCode}
+                        promoQuote={promoQuote}
+                        onQuoteChange={(c, q) => {
+                          setCreatedOrderLink(null);
+                          onPromoChange?.(c, q);
+                        }}
+                        user={user}
+                      />
+                      {checkoutError && (
+                        <p className="text-xs text-rose-700">{checkoutError}</p>
+                      )}
+                      {createdOrderLink && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-900">
+                          Commande {createdOrderLink.orderId} enregistrée ({createdOrderLink.appliedPriceText}).
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleCheckoutPrivateLink(englishCvOffer)}
+                        disabled={checkoutBusy}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-3 py-2 text-xs font-bold text-white"
+                      >
+                        {checkoutBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        )}
+                        Débloquer le CV en anglais ({effectivePriceLabel || englishOfferPriceText})
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {hasPackOrCoverLetter && (
@@ -1298,65 +1526,27 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
                 {/* TAB 1: FULL POST-UNLOCK CV EDITOR */}
                 {activeTab === 'edit' && (
-                  <div className="space-y-5">
-                    {/* Photo & Identité */}
-                    <section className="space-y-3">
-                      <h2 className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                        Informations personnelles & Photo
-                      </h2>
+                  <div className="space-y-4">
+                    <CvFormatSelector
+                      cv={draftCv}
+                      compact
+                      onChange={(updated) => {
+                        setDraftCv(updated);
+                        setHasUnsavedEdits(true);
+                      }}
+                    />
 
-                      <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          {draftCv.photoDataUrl ? (
-                            <img
-                              src={draftCv.photoDataUrl}
-                              alt="Portrait"
-                              className={`w-12 h-12 object-cover border-2 border-[#C9A24D] ${
-                                activePhotoShape === 'circle' ? 'rounded-full' : 'rounded-xl'
-                              }`}
-                            />
-                          ) : (
-                            <div
-                              className={`w-12 h-12 bg-slate-200 flex items-center justify-center text-slate-500 ${
-                                activePhotoShape === 'circle' ? 'rounded-full' : 'rounded-xl'
-                              }`}
-                            >
-                              <Camera className="w-5 h-5" />
-                            </div>
-                          )}
-                          <div>
-                            <p className="text-xs font-bold text-[#0F172A]">Photo de profil</p>
-                            <p className="text-[11px] text-[#64748B]">
-                              Recadrage {activePhotoShape === 'circle' ? 'rond' : 'carré'} selon le modèle
-                            </p>
-                          </div>
-                        </div>
+                    <FontSizeSelector
+                      value={draftCv.fontSize}
+                      onChange={(size) => updateDraftCv((prev) => ({ ...prev, fontSize: size }))}
+                    />
 
-                        <div className="flex items-center gap-2">
-                          <label className="cursor-pointer rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#C9A24D]">
-                            {draftCv.photoDataUrl ? 'Changer' : 'Ajouter photo'}
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={handleSelectPhotoFile}
-                              className="hidden"
-                            />
-                          </label>
-                          {draftCv.photoDataUrl && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateDraftCv((prev) => ({ ...prev, photoDataUrl: undefined }))
-                              }
-                              className="text-xs font-semibold text-rose-600 hover:underline px-1.5"
-                            >
-                              Supprimer
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {/* Document Title + Quick Crop Photo Action */}
+                    <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 space-y-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#64748B] mb-1">
+                          Titre du document CV
+                        </label>
                         <input
                           type="text"
                           value={draftTitle}
@@ -1365,572 +1555,40 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                             setHasUnsavedEdits(true);
                           }}
                           placeholder="Nom du CV (ex : CV Chef de Projet)"
-                          className="sm:col-span-2 rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs sm:text-sm font-medium text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draftCv.fullName}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, fullName: e.target.value }))
-                          }
-                          placeholder="Nom complet"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs sm:text-sm text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draftCv.headline}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, headline: e.target.value }))
-                          }
-                          placeholder="Titre / Poste visé"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs sm:text-sm text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="email"
-                          value={draftCv.email}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, email: e.target.value }))
-                          }
-                          placeholder="E-mail"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draftCv.phone}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, phone: e.target.value }))
-                          }
-                          placeholder="Téléphone"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draftCv.location}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, location: e.target.value }))
-                          }
-                          placeholder="Ville / Pays"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={draftCv.website}
-                          onChange={(e) =>
-                            updateDraftCv((prev) => ({ ...prev, website: e.target.value }))
-                          }
-                          placeholder="LinkedIn / Portfolio"
-                          className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:bg-white focus:border-[#C9A24D] outline-none"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-[#0F172A] focus:border-[#C9A24D] outline-none min-h-[40px]"
                         />
                       </div>
-                    </section>
-
-                    {/* Résumé / Profil */}
-                    <section className="space-y-2 border-t border-slate-100 pt-4">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                        Profil professionnel
-                      </label>
-                      <textarea
-                        rows={4}
-                        value={draftCv.summary}
-                        onChange={(e) =>
-                          updateDraftCv((prev) => ({ ...prev, summary: e.target.value }))
-                        }
-                        placeholder="Votre résumé professionnel..."
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] leading-relaxed focus:bg-white focus:border-[#C9A24D] outline-none"
-                      />
-                    </section>
-
-                    {/* Expériences */}
-                    <section className="space-y-2.5 border-t border-slate-100 pt-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                          Expériences ({draftCv.experiences.length})
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDraftCv((prev) => ({
-                              ...prev,
-                              experiences: [
-                                ...prev.experiences,
-                                { role: '', company: '', period: '', location: '', highlights: [''] },
-                              ],
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/55 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A]"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Ajouter
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+                        <span className="text-[11px] text-[#64748B]">
+                          Recadrage photo ({activePhotoShape === 'circle' ? 'rond' : 'carré'}) :
+                        </span>
+                        <label className="cursor-pointer inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:border-[#C9A24D]">
+                          <Camera className="w-3.5 h-3.5 text-[#9A7420]" />
+                          {draftCv.photoDataUrl ? 'Recadrer / Changer la photo' : 'Ajouter une photo'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleSelectPhotoFile}
+                            className="hidden"
+                          />
+                        </label>
                       </div>
-                      <div className="space-y-2.5">
-                        {draftCv.experiences.map((exp, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-xl border border-slate-200 bg-[#F8FAFC]/70 p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold text-[#64748B]">
-                                Expérience #{idx + 1}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    experiences: prev.experiences.filter((_, i) => i !== idx),
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] text-rose-600 hover:underline"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                Supprimer
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={exp.role}
-                              placeholder="Poste"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  experiences: prev.experiences.map((item, i) =>
-                                    i === idx ? { ...item, role: e.target.value } : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                            />
-                            <div className="grid grid-cols-3 gap-1.5">
-                              <input
-                                type="text"
-                                value={exp.company}
-                                placeholder="Entreprise"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    experiences: prev.experiences.map((item, i) =>
-                                      i === idx ? { ...item, company: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                              <input
-                                type="text"
-                                value={exp.period}
-                                placeholder="Période"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    experiences: prev.experiences.map((item, i) =>
-                                      i === idx ? { ...item, period: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                              <input
-                                type="text"
-                                value={exp.location}
-                                placeholder="Ville"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    experiences: prev.experiences.map((item, i) =>
-                                      i === idx ? { ...item, location: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                            </div>
-                            <textarea
-                              rows={3}
-                              value={exp.highlights.join('\n')}
-                              placeholder="Missions et résultats (une ligne par point)"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  experiences: prev.experiences.map((item, i) =>
-                                    i === idx
-                                      ? { ...item, highlights: e.target.value.split('\n') }
-                                      : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs leading-relaxed"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </section>
+                      {normalizeCvFormat(draftCv).hidePhoto && draftCv.photoDataUrl && (
+                        <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                          {CV_FORMAT_PHOTO_NOTICE}
+                        </p>
+                      )}
+                    </div>
 
-                    {/* Formations */}
-                    <section className="space-y-2.5 border-t border-slate-100 pt-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                          Formations & Diplômes ({draftCv.education.length})
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDraftCv((prev) => ({
-                              ...prev,
-                              education: [
-                                ...prev.education,
-                                { degree: '', school: '', period: '', details: '' },
-                              ],
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/55 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A]"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Ajouter
-                        </button>
-                      </div>
-                      <div className="space-y-2.5">
-                        {draftCv.education.map((edu, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-xl border border-slate-200 bg-[#F8FAFC]/70 p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold text-[#64748B]">
-                                Formation #{idx + 1}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    education: prev.education.filter((_, i) => i !== idx),
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] text-rose-600 hover:underline"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                Supprimer
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={edu.degree}
-                              placeholder="Diplôme"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  education: prev.education.map((item, i) =>
-                                    i === idx ? { ...item, degree: e.target.value } : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                            />
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <input
-                                type="text"
-                                value={edu.school}
-                                placeholder="École / Université"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    education: prev.education.map((item, i) =>
-                                      i === idx ? { ...item, school: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                              <input
-                                type="text"
-                                value={edu.period}
-                                placeholder="Année(s)"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    education: prev.education.map((item, i) =>
-                                      i === idx ? { ...item, period: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                            </div>
-                            <input
-                              type="text"
-                              value={edu.details}
-                              placeholder="Mention / Spécialité"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  education: prev.education.map((item, i) =>
-                                    i === idx ? { ...item, details: e.target.value } : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </section>
+                    <FullCvSectionEditor
+                      cv={draftCv}
+                      onChange={(next) => {
+                        setDraftCv(next);
+                        setHasUnsavedEdits(true);
+                      }}
+                      showSaveBannerText={savedNotice}
+                    />
 
-                    {/* Compétences */}
-                    <section className="space-y-2 border-t border-slate-100 pt-4">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                        Compétences (séparées par des virgules)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={draftCv.skills.join(', ')}
-                        onChange={(e) =>
-                          updateDraftCv((prev) => ({
-                            ...prev,
-                            skills: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }))
-                        }
-                        placeholder="Ex : Gestion budgétaire, Excel avancé, Management..."
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
-                      />
-                    </section>
-
-                    {/* Langues */}
-                    <section className="space-y-2.5 border-t border-slate-100 pt-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                          Langues
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() => setLanguageRows((prev) => [...prev, { name: '', level: '' }])}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/55 px-2.5 py-1 text-[11px] font-semibold text-[#0F172A]"
-                        >
-                          + Ajouter
-                        </button>
-                      </div>
-                      <datalist id="private-link-language-suggestions">
-                        {LANGUAGE_SUGGESTIONS.map((l) => (
-                          <option key={l} value={l} />
-                        ))}
-                      </datalist>
-                      <div className="space-y-2">
-                        {languageRows.map((row, idx) => {
-                          const syncLangs = (nextRows: LanguageEntry[]) => {
-                            const norm = nextRows.length > 0 ? nextRows : [{ name: '', level: '' }];
-                            setLanguageRows(norm);
-                            updateDraftCv((prev) => ({
-                              ...prev,
-                              languages: norm.map((item) => formatLanguageEntry(item)).filter(Boolean),
-                            }));
-                          };
-                          return (
-                            <div key={idx} className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                list="private-link-language-suggestions"
-                                value={row.name}
-                                placeholder="Langue"
-                                onChange={(e) => {
-                                  const next = [...languageRows];
-                                  next[idx] = { ...row, name: e.target.value };
-                                  syncLangs(next);
-                                }}
-                                className="flex-1 rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-xs"
-                              />
-                              <select
-                                value={row.level}
-                                onChange={(e) => {
-                                  const next = [...languageRows];
-                                  next[idx] = { ...row, level: e.target.value };
-                                  syncLangs(next);
-                                }}
-                                className="rounded-xl border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-xs"
-                              >
-                                <option value="">Sans niveau</option>
-                                {LANGUAGE_LEVEL_OPTIONS.map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.value}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  syncLangs(
-                                    languageRows.length === 1
-                                      ? [{ name: '', level: '' }]
-                                      : languageRows.filter((_, i) => i !== idx)
-                                  )
-                                }
-                                className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-
-                    {/* Certifications */}
-                    <section className="space-y-2 border-t border-slate-100 pt-4">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                        Certifications (séparées par des virgules)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={draftCv.certifications.join(', ')}
-                        onChange={(e) =>
-                          updateDraftCv((prev) => ({
-                            ...prev,
-                            certifications: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }))
-                        }
-                        placeholder="Ex : Certification PMP, Google Analytics..."
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
-                      />
-                    </section>
-
-                    {/* Projets */}
-                    <section className="space-y-2.5 border-t border-slate-100 pt-4">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                          Projets ({(draftCv.projects || []).length})
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDraftCv((prev) => ({
-                              ...prev,
-                              projects: [
-                                ...(prev.projects || []),
-                                { title: '', role: '', period: '', description: '' },
-                              ],
-                            }))
-                          }
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#C9A24D]/15 border border-[#C9A24D]/55 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F172A]"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          Ajouter
-                        </button>
-                      </div>
-                      <div className="space-y-2.5">
-                        {(draftCv.projects || []).map((proj, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-xl border border-slate-200 bg-[#F8FAFC]/70 p-3 space-y-2"
-                          >
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-bold text-[#64748B]">
-                                Projet #{idx + 1}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    projects: (prev.projects || []).filter((_, i) => i !== idx),
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 text-[11px] text-rose-600 hover:underline"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                Supprimer
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={proj.title}
-                              placeholder="Titre du projet"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  projects: (prev.projects || []).map((item, i) =>
-                                    i === idx ? { ...item, title: e.target.value } : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium"
-                            />
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <input
-                                type="text"
-                                value={proj.role}
-                                placeholder="Rôle"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    projects: (prev.projects || []).map((item, i) =>
-                                      i === idx ? { ...item, role: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                              <input
-                                type="text"
-                                value={proj.period}
-                                placeholder="Année"
-                                onChange={(e) =>
-                                  updateDraftCv((prev) => ({
-                                    ...prev,
-                                    projects: (prev.projects || []).map((item, i) =>
-                                      i === idx ? { ...item, period: e.target.value } : item
-                                    ),
-                                  }))
-                                }
-                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                              />
-                            </div>
-                            <textarea
-                              rows={2}
-                              value={proj.description}
-                              placeholder="Description et résultats"
-                              onChange={(e) =>
-                                updateDraftCv((prev) => ({
-                                  ...prev,
-                                  projects: (prev.projects || []).map((item, i) =>
-                                    i === idx ? { ...item, description: e.target.value } : item
-                                  ),
-                                }))
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-
-                    {/* Centres d'intérêt */}
-                    <section className="space-y-2 border-t border-slate-100 pt-4">
-                      <label className="block text-xs font-bold uppercase tracking-wider text-[#8A661A]">
-                        Centres d’intérêt (séparés par des virgules)
-                      </label>
-                      <input
-                        type="text"
-                        value={(draftCv.interests || []).join(', ')}
-                        onChange={(e) =>
-                          updateDraftCv((prev) => ({
-                            ...prev,
-                            interests: e.target.value
-                              .split(',')
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          }))
-                        }
-                        placeholder="Ex : Veille technologique, Photographie, Bénévolat..."
-                        className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
-                      />
-                    </section>
-
-                    {/* Lettre de motivation associée le cas échéant */}
                     {draftCoverLetter && (
                       <section className="space-y-2 border-t border-slate-100 pt-4">
                         <div className="flex items-center justify-between">
@@ -1957,7 +1615,6 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       </section>
                     )}
 
-                    {/* Save Button */}
                     <div className="pt-2 border-t border-slate-100">
                       <button
                         type="button"
@@ -1979,6 +1636,23 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                 {/* TAB 2: DESIGN, COULEURS & MODÈLE */}
                 {activeTab === 'design' && (
                   <div className="space-y-5">
+                    <CvFormatSelector
+                      cv={draftCv}
+                      compact
+                      onChange={(updater) => {
+                        const resolved =
+                          typeof updater === 'function' ? updater(draftCv) : updater;
+                        setDraftCv(resolved);
+                        void persistUnlockedChanges(
+                          resolved,
+                          draftTitle,
+                          draftTemplateId,
+                          draftAccentColor,
+                          draftCoverLetter
+                        );
+                      }}
+                    />
+
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
                         Couleur principale
@@ -2040,13 +1714,42 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                       </div>
                     </div>
 
+                    <FontSizeSelector
+                      value={draftCv.fontSize}
+                      onChange={(size) => {
+                        const nextCv = { ...draftCv, fontSize: size };
+                        setDraftCv(nextCv);
+                        void persistUnlockedChanges(
+                          nextCv,
+                          draftTitle,
+                          draftTemplateId,
+                          draftAccentColor,
+                          draftCoverLetter
+                        );
+                      }}
+                    />
+
                     <div>
-                      <p className="text-xs font-bold uppercase tracking-wider text-[#64748B] mb-2">
-                        Modèle de CV ({templates.length})
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+                          Modèle de CV ({templates.length})
+                        </p>
+                        {normalizeCvFormat(draftCv).cvFormat === 'canada' && activeTemplateCanadaStatus.badgeText && (
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border ${
+                              activeTemplateCanadaStatus.status === 'recommended'
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                : 'bg-amber-50 border-amber-200 text-amber-800'
+                            }`}
+                          >
+                            {activeTemplateCanadaStatus.badgeText}
+                          </span>
+                        )}
+                      </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[260px] overflow-y-auto pr-1">
                         {templates.map((tpl) => {
                           const active = tpl.id === draftTemplateId;
+                          const canadaMeta = getTemplateCanadaStatus(tpl);
                           return (
                             <button
                               key={tpl.id}
@@ -2062,6 +1765,12 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                             >
                               <p className="text-xs font-bold text-[#0F172A] truncate">{tpl.name}</p>
                               <p className="text-[11px] text-[#64748B] truncate mt-0.5">{tpl.tag}</p>
+                              {normalizeCvFormat(draftCv).isNorthAmericaOrEn &&
+                                canadaMeta.status === 'recommended' && (
+                                  <span className="mt-1 inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                                    Recommandé Canada
+                                  </span>
+                                )}
                             </button>
                           );
                         })}
@@ -2107,13 +1816,69 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         </div>
 
         {/* Live CV Preview */}
-        <div className="lg:col-span-6">
+        <div className="lg:col-span-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <p className="text-xs font-semibold text-[#64748B]">
+              Modèle : <span className="text-[#0F172A]">{activeTemplate.name}</span> · Texte{' '}
+              <span className="text-[#0F172A] font-mono-tabular">
+                {normalizeCvFontSize(renderedCv.fontSize)} pt
+              </span>
+              {' · '}
+              <span className="text-[#0F172A]">
+                {formatMeta.pageFormat === 'letter' ? 'Letter' : 'A4'}
+              </span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {englishCvDraft && (
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setDisplayLang('fr')}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      displayLang === 'fr' ? 'bg-[#0F172A] text-[#C9A24D]' : 'text-[#64748B]'
+                    }`}
+                  >
+                    FR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDisplayLang('en')}
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      displayLang === 'en' ? 'bg-[#0F172A] text-[#C9A24D]' : 'text-[#64748B]'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setEnglishModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#C9A24D]/60 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F172A] hover:bg-[#FFFDF7]"
+              >
+                <Languages className="w-3 h-3 text-[#9A7420]" />
+                {englishCvDraft ? 'Version EN' : 'Traduire en anglais'}
+              </button>
+              <p className="text-xs font-medium text-[#64748B]">
+                {effectiveUnlocked ? 'Débloqué · Sans filigrane' : 'Aperçu avec filigrane Elite CV'}
+              </p>
+            </div>
+          </div>
+
+          {isViewingEnglish && !englishUnlocked && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+              <span>
+                Aperçu de la version anglaise avec filigrane. Débloquez l’offre CV en anglais pour télécharger sans filigrane.
+              </span>
+            </div>
+          )}
+
           <CvRenderer
-            cv={displayedCv}
+            cv={renderedCv}
             layout={activeTemplate.layout}
             accentColor={displayedAccentColor}
-            hasPhoto={activeTemplate.hasPhoto || Boolean(displayedCv.photoDataUrl)}
-            showWatermark={!isUnlocked}
+            hasPhoto={activeTemplate.hasPhoto || Boolean(renderedCv.photoDataUrl)}
+            showWatermark={!effectiveUnlocked}
             cvRef={cvRef}
           />
         </div>
@@ -2149,6 +1914,40 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         onConfirm={(croppedDataUrl) => {
           updateDraftCv((prev) => ({ ...prev, photoDataUrl: croppedDataUrl }));
           setRawPhotoForCrop(null);
+        }}
+      />
+
+      {/* AI English Translation Modal */}
+      <EnglishTranslationModal
+        open={englishModalOpen}
+        sourceCv={displayedCv}
+        existingEnglishCv={englishCvDraft}
+        priceLabelText={englishOfferPriceText}
+        englishUnlocked={englishUnlocked}
+        onClose={() => setEnglishModalOpen(false)}
+        onApplyEnglishCv={(translatedCv) => {
+          const sanitized = sanitizeCvForFirestore(translatedCv);
+          setEnglishCvDraft(sanitized);
+          setDisplayLang('en');
+          try {
+            localStorage.setItem(
+              `elite_cv_pl_en_${normalizedToken}`,
+              JSON.stringify({ englishCv: sanitized, displayLang: 'en' })
+            );
+          } catch {
+            // ignore
+          }
+          if (isUnlocked) {
+            void persistUnlockedChanges(
+              draftCv,
+              draftTitle,
+              draftTemplateId,
+              draftAccentColor,
+              draftCoverLetter,
+              sanitized,
+              'en'
+            );
+          }
         }}
       />
     </div>

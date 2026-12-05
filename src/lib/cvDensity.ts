@@ -1,24 +1,52 @@
-import type { CvData, TemplateLayout } from '../types/cv.ts';
+import type { CvData, CvFontSize, TemplateLayout } from '../types/cv.ts';
 import type { DocxLayoutMeta } from './docxLayoutBuilder.ts';
+
+export const CV_FONT_SIZE_OPTIONS: readonly CvFontSize[] = [10, 11, 12, 13, 14, 16];
+export const DEFAULT_CV_FONT_SIZE: CvFontSize = 12;
+
+export function normalizeCvFontSize(value: unknown): CvFontSize {
+  const num = typeof value === 'string' ? Number(value) : value;
+  if (typeof num === 'number' && Number.isFinite(num)) {
+    const rounded = Math.round(num);
+    if ((CV_FONT_SIZE_OPTIONS as readonly number[]).includes(rounded)) {
+      return rounded as CvFontSize;
+    }
+  }
+  return DEFAULT_CV_FONT_SIZE;
+}
+
+export function ptToCssPx(pt: number): number {
+  return Math.round(pt * (96 / 72) * 100) / 100;
+}
 
 export type CvDensityMode = 'airy' | 'normal' | 'compact';
 
 export interface CvDensityMetrics {
   mode: CvDensityMode;
   score: number;
+  baseFontPt: CvFontSize;
+  bodySizePt: number;
+  headingSizePt: number;
+  expTitleSizePt: number;
+  summarySizePt: number;
+  metaSizePt: number;
+  nameSizePt: number;
+  sidebarNameSizePt: number;
+  headlineSizePt: number;
   pagePadY: number;
   sectionGap: number;
   itemGap: number;
   bodySizePx: number;
   summarySizePx: number;
   expTitleSizePx: number;
+  headingSizePx: number;
   metaSizePx: number;
   lineHeight: number;
   docxScale: number;
   docxFontDelta: number;
 }
 
-export function computeCvDensity(cv: CvData): CvDensityMetrics {
+export function computeCvDensity(cv: CvData, explicitFontSize?: unknown): CvDensityMetrics {
   const validExps = (cv.experiences || []).filter(
     (e) => e.role || e.company || e.period || e.highlights?.some(Boolean)
   );
@@ -54,56 +82,76 @@ export function computeCvDensity(cv: CvData): CvDensityMetrics {
 
   const score = summaryChars + expChars + eduChars + projChars + metaWeight;
 
-  // Short CV: gently increase text size and section spacing for natural page fill
-  if (score < 1300) {
-    return {
-      mode: 'airy',
-      score,
-      pagePadY: 32,
-      sectionGap: 22,
-      itemGap: 14,
-      bodySizePx: 11.8,
-      summarySizePx: 12,
-      expTitleSizePx: 13.5,
-      metaSizePx: 11,
-      lineHeight: 1.54,
-      docxScale: 1.35,
-      docxFontDelta: 2,
-    };
-  }
+  const baseFontPt = normalizeCvFontSize(
+    explicitFontSize !== undefined ? explicitFontSize : cv.fontSize
+  );
 
-  // Long CV: tighten slightly before flowing cleanly onto page 2
-  if (score > 2600) {
-    return {
-      mode: 'compact',
-      score,
-      pagePadY: 20,
-      sectionGap: 11,
-      itemGap: 8,
-      bodySizePx: 10.2,
-      summarySizePx: 10.5,
-      expTitleSizePx: 12,
-      metaSizePx: 9.8,
-      lineHeight: 1.36,
-      docxScale: 0.9,
-      docxFontDelta: -1,
-    };
-  }
+  // Strict typographic contract:
+  // - Body = selected pt (10, 11, 12, 13, 14, 16; default 12)
+  // - Section headings = body + 2 pt
+  // - Job titles / subheadings = body + 1 pt
+  // - Secondary metadata = max(8.5, body - 1.5) pt
+  // - Main name & headline scale proportionally with baseFontPt
+  const bodySizePt = baseFontPt;
+  const headingSizePt = baseFontPt + 2;
+  const expTitleSizePt = baseFontPt + 1;
+  const summarySizePt = baseFontPt;
+  const metaSizePt = Math.max(8.5, baseFontPt - 1.5);
+  const nameSizePt = Math.round((baseFontPt + 8) * 10) / 10;
+  const sidebarNameSizePt = Math.round((baseFontPt + 5.5) * 10) / 10;
+  const headlineSizePt = Math.round((baseFontPt + 1.5) * 10) / 10;
 
-  // Standard rich CV
+  const mode: CvDensityMode = score < 1300 ? 'airy' : score > 2600 ? 'compact' : 'normal';
+  const sizeRatio = baseFontPt / DEFAULT_CV_FONT_SIZE;
+
+  const pagePadY =
+    baseFontPt >= 14
+      ? 22
+      : baseFontPt <= 10
+      ? mode === 'airy'
+        ? 30
+        : 24
+      : mode === 'compact'
+      ? 21
+      : 25;
+  const sectionGap =
+    baseFontPt >= 14
+      ? 13
+      : baseFontPt <= 10
+      ? mode === 'airy'
+        ? 18
+        : 14
+      : mode === 'compact'
+      ? 12
+      : 14;
+  const itemGap =
+    baseFontPt >= 14 ? 8 : mode === 'airy' ? 12 : mode === 'compact' ? 8 : 10;
+  const lineHeight =
+    baseFontPt >= 14 ? 1.32 : baseFontPt === 13 ? 1.35 : mode === 'airy' ? 1.44 : 1.38;
+
   return {
-    mode: 'normal',
+    mode,
     score,
-    pagePadY: 24,
-    sectionGap: 14,
-    itemGap: 10,
-    bodySizePx: 10.6,
-    summarySizePx: 11,
-    expTitleSizePx: 12.5,
-    metaSizePx: 10.2,
-    lineHeight: 1.42,
-    docxScale: 1,
-    docxFontDelta: 0,
+    baseFontPt,
+    bodySizePt,
+    headingSizePt,
+    expTitleSizePt,
+    summarySizePt,
+    metaSizePt,
+    nameSizePt,
+    sidebarNameSizePt,
+    headlineSizePt,
+    pagePadY,
+    sectionGap,
+    itemGap,
+    bodySizePx: ptToCssPx(bodySizePt),
+    summarySizePx: ptToCssPx(summarySizePt),
+    expTitleSizePx: ptToCssPx(expTitleSizePt),
+    headingSizePx: ptToCssPx(headingSizePt),
+    metaSizePx: ptToCssPx(metaSizePt),
+    lineHeight,
+    docxScale: Math.max(0.85, Math.min(1.25, sizeRatio)),
+    docxFontDelta: (baseFontPt - 10) * 2,
   };
 }
 

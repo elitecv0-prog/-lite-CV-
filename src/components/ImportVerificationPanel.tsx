@@ -7,6 +7,8 @@ import {
   buildLanguageRowsFromCv,
   formatLanguageEntry,
 } from '../lib/languageUtils';
+import { normalizeCvFontSize } from '../lib/cvDensity';
+import { CvFormatSelector } from './CvFormatSelector';
 import { CvData } from '../types/cv';
 
 const MissingBadge: React.FC<{ label?: string }> = ({ label = 'Non trouvé, à compléter' }) => (
@@ -94,6 +96,11 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
       location: cv.location.trim(),
       website: cv.website.trim(),
       fontFamily: cv.fontFamily || 'sans',
+      fontSize: normalizeCvFontSize(cv.fontSize),
+      ...(cv.cvFormat ? { cvFormat: cv.cvFormat } : {}),
+      ...(cv.cvLanguage ? { cvLanguage: cv.cvLanguage } : {}),
+      ...(cv.internationalZone ? { internationalZone: cv.internationalZone } : {}),
+      ...(cv.pageFormat ? { pageFormat: cv.pageFormat } : {}),
       summary: cv.summary.trim(),
       experiences: cleanExperiences,
       education: cleanEducation,
@@ -134,6 +141,8 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
             Aucune donnée d’exemple ajoutée · Modifiez librement avant validation.
           </span>
         </div>
+
+        <CvFormatSelector cv={cv} onChange={setCv} />
 
         {/* 1. INFORMATIONS PERSONNELLES */}
         <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">

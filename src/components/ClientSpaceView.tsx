@@ -12,6 +12,7 @@ import {
   FileText,
   FileUp,
   HelpCircle,
+  Languages,
   Loader2,
   Lock,
   LogOut,
@@ -22,7 +23,6 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
-  User as UserIcon,
 } from 'lucide-react';
 import {
   deleteUser,
@@ -44,6 +44,7 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
+import { BrandLogo } from './BrandLogo';
 import { DRAFT_STORAGE_KEY } from './CvWorkspace';
 import { CoverLetterRenderer } from './CoverLetterRenderer';
 import { CvRenderer } from './CvRenderer';
@@ -56,7 +57,8 @@ import {
   signInWithGoogleSmart,
   translateAuthErrorFr,
 } from '../lib/auth';
-import { layoutToDocxMeta } from '../lib/cvDensity';
+import { layoutToDocxMeta, normalizeCvFontSize } from '../lib/cvDensity';
+import { formatCvFormatBadgeLabel, normalizeCvFormat } from '../lib/cvFormat';
 import {
   downloadCoverLetterAsPdf,
   downloadCoverLetterAsWord,
@@ -64,9 +66,10 @@ import {
 import {
   downloadBase64File,
   downloadCvAsPdf,
-  downloadCvAsWord,
+  downloadServerProtectedWord,
   fileToBase64,
   triggerBlobDownload,
+  verifyServerCvExport,
 } from '../lib/exportCv';
 import { db } from '../lib/firebase';
 import {
@@ -140,6 +143,8 @@ type UnifiedClientCv =
       rechargeRequested: boolean;
       includedCoverLetterUnlocked: boolean;
       interviewUnlocked: boolean;
+      englishCvData: CvData | null;
+      englishCvUnlocked: boolean;
       updatedAtMs: number;
       raw: UserCvDoc;
     }
@@ -159,6 +164,8 @@ type UnifiedClientCv =
       rechargeRequested: boolean;
       includedCoverLetterUnlocked: boolean;
       interviewUnlocked: boolean;
+      englishCvData: CvData | null;
+      englishCvUnlocked: boolean;
       updatedAtMs: number;
       raw: PrivateLinkDoc;
     };
@@ -218,6 +225,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
     cv: CvData;
     template: CvTemplate;
     accentColor: string;
+    verified: boolean;
   } | null>(null);
   const offscreenRef = useRef<HTMLDivElement | null>(null);
   const [offscreenLetterTarget, setOffscreenLetterTarget] = useState<CoverLetterDoc | null>(null);
@@ -281,7 +289,10 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
           status: cvDoc.status,
           templateId: cvDoc.templateId,
           accentColor: cvDoc.accentColor,
-          cvData: cvDoc.cvData,
+          cvData: {
+            ...cvDoc.cvData,
+            fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize),
+          },
           offerLabel: matchedOffer?.title || 'CV sur la plateforme',
           priceLabel: matchedOffer?.priceLabel || '',
           adaptationsRemaining:
@@ -293,6 +304,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
           rechargeRequested: Boolean(cvDoc.rechargeRequested),
           includedCoverLetterUnlocked: Boolean(cvDoc.includedCoverLetterUnlocked),
           interviewUnlocked: Boolean(cvDoc.interviewUnlocked),
+          englishCvData: cvDoc.englishCvData || null,
+          englishCvUnlocked: Boolean(cvDoc.englishCvUnlocked),
           updatedAtMs: parseTimestampMs(cvDoc.updatedAt) || parseTimestampMs(cvDoc.createdAt) || 0,
           raw: cvDoc,
         };
@@ -304,7 +317,10 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
         status: link.status,
         templateId: link.templateId,
         accentColor: link.accentColor,
-        cvData: link.cvData,
+        cvData: {
+          ...link.cvData,
+          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
+        },
         offerLabel: link.offerLabel || 'Lien privé personnalisé',
         priceLabel: link.priceLabel || '',
         adaptationsRemaining:
@@ -316,6 +332,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
         rechargeRequested: Boolean(link.rechargeRequested),
         includedCoverLetterUnlocked: Boolean(link.includedCoverLetterUnlocked),
         interviewUnlocked: Boolean(link.interviewUnlocked),
+        englishCvData: link.englishCvData || null,
+        englishCvUnlocked: Boolean(link.englishCvUnlocked),
         updatedAtMs: parseTimestampMs(link.updatedAt) || parseTimestampMs(link.createdAt) || 0,
         raw: link,
       })),
@@ -456,18 +474,19 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
               <ArrowLeft className="w-4 h-4" />
               Retour à l’accueil
             </button>
-            <span className="text-base font-bold text-[#0F172A] font-display">
-              Elite CV · Mon espace
-            </span>
+            <div className="flex items-center gap-2.5">
+              <BrandLogo size="md" />
+              <span className="text-base font-bold text-[#0F172A] font-display">
+                Elite CV · Mon espace
+              </span>
+            </div>
           </div>
         </header>
 
         <div className="flex-1 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200/90 p-6 sm:p-7 shadow-lg space-y-5">
-            <div className="text-center space-y-1.5">
-              <div className="w-12 h-12 rounded-2xl bg-[#0F172A] text-[#C9A24D] flex items-center justify-center mx-auto">
-                <UserIcon className="w-5 h-5" />
-              </div>
+            <div className="text-center space-y-2">
+              <BrandLogo size="xl" className="mx-auto" />
               <h1 className="text-xl font-bold text-[#0F172A] font-display">Mon espace client</h1>
               <p className="text-xs text-[#64748B] leading-relaxed">
                 Connectez-vous pour accéder à vos CV, téléchargements PDF/Word, adaptations aux
@@ -630,16 +649,33 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
   }
 
   // Signed-in actions
-  const handleDownloadPdf = async (item: UnifiedClientCv) => {
-    if (item.status !== 'unlocked') return;
-    const key = `pdf:${item.kind}:${item.id}`;
+  const handleDownloadPdf = async (
+    item: UnifiedClientCv,
+    variant: 'primary' | 'english' = 'primary'
+  ) => {
+    const isEn = variant === 'english';
+    if (!user) return;
+    if (isEn ? !item.englishCvUnlocked || !item.englishCvData : item.status !== 'unlocked') return;
+    const key = `${isEn ? 'pdf-en' : 'pdf'}:${item.kind}:${item.id}`;
     setDownloadingKey(key);
     try {
-      const slug = `${item.title || 'mon-cv'}.pdf`;
+      const idToken = await user.getIdToken();
+      await verifyServerCvExport(
+        { targetType: item.kind, targetId: item.id, idToken, variant },
+        'pdf'
+      );
+      const targetCv = isEn && item.englishCvData ? item.englishCvData : item.cvData;
+      const slug = `${item.title || 'mon-cv'}${isEn ? '-EN' : ''}.pdf`;
+      const fontSizeChanged =
+        item.kind === 'privateLink' &&
+        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize) !==
+          normalizeCvFontSize(item.cvData.fontSize);
       if (
+        !isEn &&
         item.kind === 'privateLink' &&
         item.raw.hasPdfFile &&
-        !item.raw.clientEditedAt
+        !item.raw.clientEditedAt &&
+        !fontSizeChanged
       ) {
         try {
           const snap = await getDoc(doc(db, 'privateLinks', item.id, 'unlockedFiles', 'pdf'));
@@ -663,30 +699,53 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
 
       const tpl = templates.find((t) => t.id === item.templateId) || templates[0];
       setOffscreenTarget({
-        cv: item.cvData,
+        cv: targetCv,
         template: tpl,
         accentColor: item.accentColor || tpl.accentColor,
+        verified: true,
       });
       await new Promise((r) => setTimeout(r, 150));
       if (offscreenRef.current) {
         await downloadCvAsPdf(offscreenRef.current, slug);
       }
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : 'Téléchargement PDF refusé côté serveur.'
+      );
+      window.setTimeout(() => setActionNotice(''), 4000);
     } finally {
       setOffscreenTarget(null);
       setDownloadingKey(null);
     }
   };
 
-  const handleDownloadWord = async (item: UnifiedClientCv) => {
-    if (item.status !== 'unlocked') return;
-    const key = `word:${item.kind}:${item.id}`;
+  const handleDownloadWord = async (
+    item: UnifiedClientCv,
+    variant: 'primary' | 'english' = 'primary'
+  ) => {
+    const isEn = variant === 'english';
+    if (!user) return;
+    if (isEn ? !item.englishCvUnlocked || !item.englishCvData : item.status !== 'unlocked') return;
+    const key = `${isEn ? 'word-en' : 'word'}:${item.kind}:${item.id}`;
     setDownloadingKey(key);
     try {
-      const slug = `${item.title || 'mon-cv'}.docx`;
+      const idToken = await user.getIdToken();
+      await verifyServerCvExport(
+        { targetType: item.kind, targetId: item.id, idToken, variant },
+        'word'
+      );
+      const targetCv = isEn && item.englishCvData ? item.englishCvData : item.cvData;
+      const slug = `${item.title || 'mon-cv'}${isEn ? '-EN' : ''}.docx`;
+      const fontSizeChanged =
+        item.kind === 'privateLink' &&
+        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize) !==
+          normalizeCvFontSize(item.cvData.fontSize);
       if (
+        !isEn &&
         item.kind === 'privateLink' &&
         item.raw.hasWordFile &&
-        !item.raw.clientEditedAt
+        !item.raw.clientEditedAt &&
+        !fontSizeChanged
       ) {
         try {
           const snap = await getDoc(doc(db, 'privateLinks', item.id, 'unlockedFiles', 'word'));
@@ -704,17 +763,28 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
             }
           }
         } catch {
-          // Fallback to live DOCX export below
+          // Fallback to server-generated DOCX export below
         }
       }
 
       const tpl = templates.find((t) => t.id === item.templateId) || templates[0];
-      await downloadCvAsWord(
-        item.cvData,
-        item.accentColor || tpl.accentColor,
-        slug,
-        layoutToDocxMeta(tpl.layout, item.accentColor || tpl.accentColor, item.cvData)
+      await downloadServerProtectedWord({
+        target: {
+          targetType: item.kind,
+          targetId: item.id,
+          idToken,
+          variant,
+        },
+        cv: targetCv,
+        accentHex: item.accentColor || tpl.accentColor,
+        fileName: slug,
+        layoutMeta: layoutToDocxMeta(tpl.layout, item.accentColor || tpl.accentColor, targetCv),
+      });
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error ? err.message : 'Téléchargement Word refusé côté serveur.'
       );
+      window.setTimeout(() => setActionNotice(''), 4000);
     } finally {
       setDownloadingKey(null);
     }
@@ -1023,6 +1093,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
               <ArrowLeft className="w-4 h-4 text-[#9A7420]" />
               Accueil
             </button>
+            <BrandLogo size="md" />
             <div>
               <h1 className="text-base sm:text-lg font-bold text-[#0F172A] font-display">
                 Mon espace client
@@ -1160,6 +1231,24 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                           <span className="rounded-md bg-[#F8FAFC] border border-slate-200 px-2 py-0.5 font-medium">
                             {item.kind === 'privateLink' ? 'Lien privé permanent' : 'CV compte'}
                           </span>
+                          <span className="rounded-md bg-[#F8FAFC] border border-slate-200 px-2 py-0.5 font-medium">
+                            {formatCvFormatBadgeLabel(item.cvData)}
+                          </span>
+                          <span className="rounded-md bg-[#F8FAFC] border border-slate-200 px-2 py-0.5 font-medium font-mono-tabular">
+                            {normalizeCvFontSize(item.cvData.fontSize)} pt
+                          </span>
+                          {item.englishCvData && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold ${
+                                item.englishCvUnlocked
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : 'bg-amber-50 border-amber-200 text-amber-800'
+                              }`}
+                            >
+                              <Languages className="w-3 h-3" />
+                              {item.englishCvUnlocked ? 'Version EN débloquée' : 'Version EN (à débloquer)'}
+                            </span>
+                          )}
                           {unlocked && item.includedCoverLetterUnlocked && (
                             <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-semibold text-emerald-800">
                               Lettre incluse
@@ -1187,33 +1276,65 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
 
                       <div className="space-y-2 pt-3 border-t border-slate-100">
                         {unlocked ? (
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadPdf(item)}
-                              disabled={downloadingKey !== null}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-2.5 text-xs font-bold text-[#0F172A] shadow-2xs transition-all"
-                            >
-                              {pdfBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Download className="w-3.5 h-3.5" />
-                              )}
-                              PDF
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadWord(item)}
-                              disabled={downloadingKey !== null}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2.5 text-xs font-bold text-white shadow-2xs transition-all"
-                            >
-                              {wordBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <FileText className="w-3.5 h-3.5" />
-                              )}
-                              Word
-                            </button>
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadPdf(item, 'primary')}
+                                disabled={downloadingKey !== null}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#C9A24D] hover:bg-[#B8903D] px-3 py-2.5 text-xs font-bold text-[#0F172A] shadow-2xs transition-all"
+                              >
+                                {pdfBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
+                                PDF
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadWord(item, 'primary')}
+                                disabled={downloadingKey !== null}
+                                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] px-3 py-2.5 text-xs font-bold text-white shadow-2xs transition-all"
+                              >
+                                {wordBusy ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FileText className="w-3.5 h-3.5" />
+                                )}
+                                Word
+                              </button>
+                            </div>
+                            {item.englishCvData && item.englishCvUnlocked && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadPdf(item, 'english')}
+                                  disabled={downloadingKey !== null}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#C9A24D] bg-[#FFFDF7] hover:bg-[#C9A24D]/15 px-3 py-2 text-xs font-bold text-[#0F172A] transition-all"
+                                >
+                                  {downloadingKey === `pdf-en:${item.kind}:${item.id}` ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Download className="w-3.5 h-3.5 text-[#9A7420]" />
+                                  )}
+                                  PDF (EN)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadWord(item, 'english')}
+                                  disabled={downloadingKey !== null}
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#0F172A]/25 bg-white hover:bg-[#F8FAFC] px-3 py-2 text-xs font-bold text-[#0F172A] transition-all"
+                                >
+                                  {downloadingKey === `word-en:${item.kind}:${item.id}` ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <FileText className="w-3.5 h-3.5 text-[#0F172A]" />
+                                  )}
+                                  Word (EN)
+                                </button>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <p className="text-[11px] text-[#64748B] bg-[#F8FAFC] border border-slate-200 rounded-xl p-2.5">
@@ -1233,7 +1354,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                             className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-[#F8FAFC] hover:border-[#C9A24D]/60 px-3 py-2 text-xs font-semibold text-[#0F172A] transition-all"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-[#9A7420]" />
-                            {unlocked ? 'Modifier / Adapter' : 'Consulter / Payer'}
+                            {unlocked ? 'Modifier / Mettre en forme' : 'Consulter / Payer'}
                           </button>
                           {item.kind === 'userCv' && (
                             <button
@@ -2227,14 +2348,14 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
         )}
       </div>
 
-      {/* Offscreen A4 Renderer for clean PDF exports from Client Space */}
+      {/* Offscreen A4 / US Letter Renderer for clean PDF exports from Client Space */}
       {offscreenTarget && (
         <div
           style={{
             position: 'fixed',
             left: '-12000px',
             top: '0',
-            width: '794px',
+            width: normalizeCvFormat(offscreenTarget.cv).pageFormat === 'letter' ? '816px' : '794px',
             pointerEvents: 'none',
             zIndex: -1,
           }}
@@ -2246,6 +2367,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
             hasPhoto={
               offscreenTarget.template.hasPhoto || Boolean(offscreenTarget.cv.photoDataUrl)
             }
+            showWatermark={!offscreenTarget.verified}
             fixedA4Width
             cvRef={offscreenRef}
           />

@@ -27,7 +27,6 @@ import {
   RotateCcw,
   Search,
   Share2,
-  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Tag,
@@ -37,6 +36,7 @@ import {
   Users,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
+import { BrandLogo } from './BrandLogo';
 import {
   addDoc,
   collection,
@@ -83,9 +83,10 @@ import {
   renderCvElementToPdfFile,
   sanitizeCvForFirestore,
 } from '../lib/exportCv';
-import { layoutToDocxMeta } from '../lib/cvDensity';
+import { layoutToDocxMeta, normalizeCvFontSize } from '../lib/cvDensity';
 import { type DocxLayoutMeta } from '../lib/docxLayoutBuilder';
 import { CvRenderer } from './CvRenderer';
+import { FontSizeSelector } from './FontSizeSelector';
 import {
   db,
   generateUnguessableToken,
@@ -108,6 +109,7 @@ import {
   isValidPromoCodeFormat,
   normalizePromoCode,
   resolveOfferKind,
+  sanitizePromoDisplayCode,
 } from '../lib/pricing';
 import {
   formatDatetimeLocalValue,
@@ -128,6 +130,7 @@ import {
   CoverLetterDoc,
   CurrencyCode,
   CvData,
+  CvFontSize,
   CvTemplate,
   HomeSettings,
   InterviewSessionDoc,
@@ -236,6 +239,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const linkOfferTouchedRef = useRef(false);
   const [tplId, setTplId] = useState(templates[0]?.id || 'tpl-01');
   const [accentColor, setAccentColor] = useState('#1D4ED8');
+  const [linkFontSize, setLinkFontSize] = useState<CvFontSize>(12);
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [wordFile, setWordFile] = useState<File | null>(null);
   const [expiresAtInput, setExpiresAtInput] = useState('');
@@ -265,6 +269,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [offerIncludeLetter, setOfferIncludeLetter] = useState(false);
   const [offerIncludeInterview, setOfferIncludeInterview] = useState(false);
   const [offerIncludeAdaptations, setOfferIncludeAdaptations] = useState(true);
+  const [offerIncludeEnglishCv, setOfferIncludeEnglishCv] = useState(false);
   const [offerBadgeLabel, setOfferBadgeLabel] = useState('');
   const [savingOffer, setSavingOffer] = useState(false);
   const [resettingOffers, setResettingOffers] = useState(false);
@@ -277,6 +282,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // Promo Codes Management State
   const [promoCodesList, setPromoCodesList] = useState<PromoCodeDoc[]>([]);
+  const [editingPromoId, setEditingPromoId] = useState<string | null>(null);
   const [editingPromoCode, setEditingPromoCode] = useState<string | null>(null);
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoActiveInput, setPromoActiveInput] = useState(true);
@@ -946,7 +952,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       let parsedCv: CvData = {
         ...EMPTY_CV_DATA,
         fullName: clientName.trim(),
-        headline: cvTitle.trim(),
+        headline: cvTitle.trim() || 'Professionnel(le)',
+        fontSize: linkFontSize,
       };
       let layoutMeta: DocxLayoutMeta | undefined;
       let finalPdfFile: File | null = pdfFile;
@@ -975,6 +982,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           certifications: Array.isArray(incoming.certifications) ? incoming.certifications : [],
           projects: Array.isArray(incoming.projects) ? incoming.projects : [],
           interests: Array.isArray(incoming.interests) ? incoming.interests : [],
+          fontSize: linkFontSize,
         };
       };
 
@@ -1138,12 +1146,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         status: 'locked',
         templateId: tplId,
         accentColor,
+        fontSize: linkFontSize,
         ...(selectedLinkOfferId ? { offerId: selectedLinkOfferId } : {}),
         offerLabel: offerLabel.trim() || fallbackLinkOffer?.title || 'CV seul',
         priceLabel:
           priceLabel.trim() ||
           formatCurrencyAmount(fallbackLinkOffer?.priceAmount ?? 0, commerce.primaryCurrency),
-        cvData: sanitizeCvForFirestore(parsedCv),
+        cvData: sanitizeCvForFirestore({ ...parsedCv, fontSize: linkFontSize }),
         hasPdfFile: Boolean(finalPdfFile),
         hasWordFile: Boolean(finalWordFile),
         pdfFileName: finalPdfFile?.name || '',
@@ -1198,6 +1207,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setPdfFile(null);
       setWordFile(null);
       setExpiresAtInput('');
+      setLinkFontSize(12);
       setLinkStatusMsg('Lien privé généré avec versions PDF et Word prêtes.');
       setTimeout(() => setLinkStatusMsg(''), 4000);
     } catch (err) {
@@ -1286,6 +1296,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const unlockInterview =
         Boolean(matchedOffer && isFullPackOffer(matchedOffer)) ||
         cleanLabelLower.includes('complet');
+      const unlockEnglishCv =
+        Boolean(
+          matchedOffer &&
+            (resolveOfferKind(matchedOffer) === 'english_cv' || matchedOffer.includeEnglishCv)
+        ) || cleanLabelLower.includes('anglais');
       unlockedFullPack = unlockInterview;
 
       if (!resolvedOwnerUid) {
@@ -1319,6 +1334,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           : {}),
         ...(unlockCoverLetter ? { includedCoverLetterUnlocked: true } : {}),
         ...(unlockInterview ? { interviewUnlocked: true } : {}),
+        ...(unlockEnglishCv ? { englishCvUnlocked: true } : {}),
         updatedAt: serverTimestamp(),
       });
 
@@ -1449,9 +1465,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         status: link.status,
         templateId: link.templateId,
         accentColor: link.accentColor,
+        fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
         offerLabel: link.offerLabel || 'CV Professionnel',
         priceLabel: link.priceLabel || '',
-        cvData: sanitizeCvForFirestore(link.cvData || EMPTY_CV_DATA),
+        cvData: sanitizeCvForFirestore({
+          ...(link.cvData || EMPTY_CV_DATA),
+          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
+        }),
         ...(link.coverLetter ? { coverLetter: link.coverLetter } : {}),
         hasPdfFile: Boolean(link.hasPdfFile),
         hasWordFile: Boolean(link.hasWordFile),
@@ -1693,6 +1713,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     includeInterviewPrep: Boolean(o.includeInterviewPrep),
     includeAdaptations:
       typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+    includeEnglishCv: Boolean(o.includeEnglishCv) || resolveOfferKind(o) === 'english_cv',
     ...(o.badgeLabel && o.badgeLabel.trim() ? { badgeLabel: o.badgeLabel.trim() } : {}),
     offerKind: o.offerKind || resolveOfferKind(o),
     sortOrder: Number(o.sortOrder || 0),
@@ -1780,6 +1801,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
             includeAdaptations:
               offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+            includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
             badgeLabel: cleanedBadge ? cleanedBadge : deleteField(),
             offerKind: offerKindInput,
             updatedAt: serverTimestamp(),
@@ -1802,6 +1824,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
               includeAdaptations:
                 offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+              includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
               ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
               offerKind: offerKindInput,
               sortOrder: existingOffer?.sortOrder || adminOffersList.length + 1,
@@ -1833,6 +1856,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
             includeAdaptations:
               offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
+            includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
             ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
             offerKind: offerKindInput,
             sortOrder: Math.min(1000, maxSort + 1),
@@ -1854,6 +1878,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setOfferIncludeLetter(false);
       setOfferIncludeInterview(false);
       setOfferIncludeAdaptations(true);
+      setOfferIncludeEnglishCv(false);
       setOfferBadgeLabel('');
     } catch (err) {
       setOfferErrorMsg('Impossible d’enregistrer cette offre. Vérifiez vos droits administrateur.');
@@ -1892,6 +1917,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               includeCoverLetter: o.includeCoverLetter,
               includeInterviewPrep: Boolean(o.includeInterviewPrep),
               includeAdaptations: Boolean(o.includeAdaptations),
+              includeEnglishCv: Boolean(o.includeEnglishCv) || resolveOfferKind(o) === 'english_cv',
               ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
               offerKind: o.offerKind || resolveOfferKind(o),
               sortOrder: o.sortOrder,
@@ -1972,6 +1998,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               includeInterviewPrep: Boolean(o.includeInterviewPrep),
               includeAdaptations:
                 typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+              includeEnglishCv: Boolean(o.includeEnglishCv) || resolveOfferKind(o) === 'english_cv',
               ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : existsInDb ? { badgeLabel: deleteField() } : {}),
               offerKind: o.offerKind || resolveOfferKind(o),
               sortOrder: Number(o.sortOrder || 0),
@@ -2011,9 +2038,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setPromoError('');
     setPromoNotice('');
 
-    const code = normalizePromoCode(promoCodeInput);
-    if (!isValidPromoCodeFormat(code)) {
-      setPromoError('Utilisez entre 2 et 32 lettres, chiffres, tirets ou underscores (ex : LANCEMENT).');
+    const displayCode = sanitizePromoDisplayCode(promoCodeInput);
+    const canonicalCode = normalizePromoCode(displayCode);
+    if (!isValidPromoCodeFormat(displayCode) || !canonicalCode) {
+      setPromoError('Le code promo doit contenir entre 1 et 60 caractères.');
+      return;
+    }
+
+    const duplicatePromo = promoCodesList.find(
+      (p) =>
+        normalizePromoCode(p.code) === canonicalCode &&
+        (!editingPromoId || p.id !== editingPromoId)
+    );
+    if (duplicatePromo) {
+      setPromoError('Ce code existe déjà, choisissez un autre mot');
       return;
     }
 
@@ -2060,24 +2098,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ codes: [code] }),
+        body: JSON.stringify({ codes: [displayCode] }),
       });
       const hashJson = (await hashResp.json()) as {
         hashes?: Record<string, string>;
         error?: string;
       };
-      const hmacHex = hashJson.hashes?.[code];
+      const hmacHex = hashJson.hashes?.[displayCode] || hashJson.hashes?.[canonicalCode];
       if (!hashResp.ok || !hmacHex) {
         throw new Error(hashJson.error || 'Impossible de sécuriser le code promo.');
       }
-      const existingPromo = promoCodesList.find((p) => p.code === code);
+      const existingPromo = editingPromoId
+        ? promoCodesList.find((p) => p.id === editingPromoId)
+        : undefined;
       const appliesList =
         promoPricingMode === 'fixed_prices'
           ? Object.keys(fixedOfferPrices)
           : promoAppliesToIds;
 
       const promoPayload = {
-        code,
+        code: displayCode,
         hmacHex,
         active: promoActiveInput,
         startAt: startIso,
@@ -2094,12 +2134,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         updatedAt: serverTimestamp(),
       };
 
-      await setDoc(doc(db, 'promoCodes', code), promoPayload, { merge: true });
+      const targetDocId = hmacHex;
+      await setDoc(doc(db, 'promoCodes', targetDocId), promoPayload, { merge: true });
       await setDoc(
         doc(db, 'promoLookups', hmacHex),
         {
           hmacHex,
-          code,
+          code: displayCode,
           active: promoActiveInput,
           startAt: startIso,
           endAt: endIso,
@@ -2114,8 +2155,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         { merge: true }
       );
 
-      setPromoNotice(`Code ${code} enregistré !`);
+      if (existingPromo && existingPromo.id !== targetDocId) {
+        await deleteDoc(doc(db, 'promoCodes', existingPromo.id)).catch(() => {});
+      }
+      if (existingPromo?.hmacHex && existingPromo.hmacHex !== hmacHex) {
+        await deleteDoc(doc(db, 'promoLookups', existingPromo.hmacHex)).catch(() => {});
+      }
+
+      setPromoNotice(`Code ${displayCode} enregistré !`);
       setTimeout(() => setPromoNotice(''), 3000);
+      setEditingPromoId(null);
       setEditingPromoCode(null);
       setPromoCodeInput('');
       setPromoActiveInput(true);
@@ -2136,8 +2185,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleTogglePromoActive = async (promo: PromoCodeDoc) => {
     const nextActive = !promo.active;
+    const docId = promo.id || promo.code;
     try {
-      await updateDoc(doc(db, 'promoCodes', promo.code), {
+      await updateDoc(doc(db, 'promoCodes', docId), {
         active: nextActive,
         updatedAt: serverTimestamp(),
       });
@@ -2148,18 +2198,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         });
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `promoCodes/${promo.code}`);
+      handleFirestoreError(err, OperationType.UPDATE, `promoCodes/${docId}`);
     }
   };
 
   const handleDeletePromo = async (promo: PromoCodeDoc) => {
+    const docId = promo.id || promo.code;
     try {
-      await deleteDoc(doc(db, 'promoCodes', promo.code));
+      await deleteDoc(doc(db, 'promoCodes', docId));
       if (promo.hmacHex) {
         await deleteDoc(doc(db, 'promoLookups', promo.hmacHex)).catch(() => {});
       }
+      if (editingPromoId === docId) {
+        setEditingPromoId(null);
+        setEditingPromoCode(null);
+        setPromoCodeInput('');
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `promoCodes/${promo.code}`);
+      handleFirestoreError(err, OperationType.DELETE, `promoCodes/${docId}`);
     }
   };
 
@@ -2345,6 +2401,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setOfferIncludeLetter(false);
         setOfferIncludeInterview(false);
         setOfferIncludeAdaptations(true);
+        setOfferIncludeEnglishCv(false);
         setOfferBadgeLabel('');
       }
       setPendingDeleteOffer(null);
@@ -2720,8 +2777,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // --- SINGLE ADMIN LOGIN / ACCESS DENIED GATE ---
   if (checkingAuth) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <Loader2 className="w-7 h-7 text-blue-700 animate-spin" />
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-slate-50 p-6">
+        <BrandLogo size="xl" />
+        <div className="flex items-center gap-2 text-slate-600 text-sm font-medium">
+          <Loader2 className="w-4 h-4 text-blue-700 animate-spin" />
+          <span>Chargement de l’administration...</span>
+        </div>
       </div>
     );
   }
@@ -2734,11 +2795,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-blue-700" />
-              <h1 className="text-lg font-bold text-slate-900 font-display">
-                Connexion Administrateur
-              </h1>
+            <div className="flex items-center gap-2.5">
+              <BrandLogo size="md" />
+              <div>
+                <h1 className="text-lg font-bold text-slate-900 font-display leading-tight">
+                  Connexion Administrateur
+                </h1>
+                <p className="text-[11px] text-slate-500 font-medium">Elite CV</p>
+              </div>
             </div>
             <button
               type="button"
@@ -2952,6 +3016,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <ArrowLeft className="w-4 h-4" />
               Site public
             </button>
+            <BrandLogo size="md" />
             <div>
               <h1 className="text-base font-bold text-slate-900 font-display">
                 Espace Administration — Elite CV
@@ -3178,6 +3243,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              <FontSizeSelector
+                value={linkFontSize}
+                onChange={setLinkFontSize}
+                compact
+              />
+
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <label className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 p-3 cursor-pointer hover:bg-slate-50 text-center">
                   <FileUp className="w-4 h-4 text-blue-700" />
@@ -3329,7 +3400,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <p className="text-[11px] text-slate-400 mt-0.5">
                             Fichiers : {link.hasPdfFile ? 'PDF' : ''}
                             {link.hasPdfFile && link.hasWordFile ? ' + ' : ''}
-                            {link.hasWordFile ? 'Word' : ''}
+                            {link.hasWordFile ? 'Word' : ''} · Texte{' '}
+                            {normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize)} pt
                           </p>
                         </div>
 
@@ -4818,14 +4890,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <h2 className="text-base font-bold text-slate-900 font-display">
                   {editingPromoCode ? `Modifier ${editingPromoCode}` : 'Créer un code promo'}
                 </h2>
-                {editingPromoCode && (
+                {editingPromoId && (
                   <button
                     type="button"
                     onClick={() => {
+                      setEditingPromoId(null);
                       setEditingPromoCode(null);
                       setPromoCodeInput('');
                       setPromoFixedOfferPrices({});
                       setPromoAppliesToIds([]);
+                      setPromoError('');
                     }}
                     className="text-xs font-semibold text-slate-500 hover:text-slate-900"
                   >
@@ -4842,11 +4916,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     type="text"
                     required
-                    disabled={Boolean(editingPromoCode)}
+                    maxLength={60}
                     value={promoCodeInput}
-                    onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
-                    placeholder="Ex : LANCEMENT"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold uppercase tracking-wide"
+                    onChange={(e) => {
+                      setPromoCodeInput(e.target.value);
+                      if (promoError) setPromoError('');
+                    }}
+                    placeholder="Écrivez le mot de votre choix"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold tracking-wide"
                   />
                 </div>
                 <div className="flex items-end pb-2">
@@ -4865,7 +4942,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 type="text"
                 value={promoDescInput}
                 onChange={(e) => setPromoDescInput(e.target.value)}
-                placeholder="Note affichée (ex : Offre de lancement -500 FCFA)"
+                placeholder="Note affichée (facultatif)"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
 
@@ -5056,19 +5133,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               ) : (
                 promoCodesList.map((promo) => {
-                  const promoUrl = `${effectivePublicBase}/?promo=${encodeURIComponent(promo.code)}`;
+                  const promoKey = promo.id || promo.code;
+                  const cleanBase = effectivePublicBase.replace(/\/+$/, '');
+                  const promoUrl = `${cleanBase}/?promo=${encodeURIComponent(promo.code)}`;
                   const ordersForCode = adminOrders.filter(
-                    (o) => normalizePromoCode(o.promoCode || '') === promo.code
+                    (o) => normalizePromoCode(o.promoCode || '') === normalizePromoCode(promo.code)
                   );
                   const totalSaved = ordersForCode.reduce(
                     (acc, o) => acc + (typeof o.discountAmount === 'number' ? o.discountAmount : 0),
                     0
                   );
-                  const isExpanded = expandedPromoOrders === promo.code;
+                  const isExpanded = expandedPromoOrders === promoKey;
 
                   return (
                     <div
-                      key={promo.code}
+                      key={promoKey}
                       className="rounded-2xl bg-white border border-slate-200 p-4 space-y-3"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -5117,13 +5196,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             type="button"
                             onClick={() => {
                               navigator.clipboard.writeText(promoUrl);
-                              setCopiedPromoCode(promo.code);
+                              setCopiedPromoCode(promoKey);
                               setTimeout(() => setCopiedPromoCode(null), 2000);
                             }}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             <Copy className="w-3.5 h-3.5" />
-                            {copiedPromoCode === promo.code ? 'Lien copié !' : 'Générer / Copier le lien'}
+                            {copiedPromoCode === promoKey ? 'Lien copié !' : 'Copier'}
                           </button>
                           <a
                             href={buildWhatsAppUrl(
@@ -5135,7 +5214,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 text-xs font-semibold text-white"
                           >
                             <Share2 className="w-3.5 h-3.5" />
-                            WhatsApp
+                            Envoyer sur WhatsApp
                           </a>
                         </div>
                       </div>
@@ -5156,6 +5235,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setEditingPromoId(promoKey);
                               setEditingPromoCode(promo.code);
                               setPromoCodeInput(promo.code);
                               setPromoActiveInput(promo.active);
@@ -5209,7 +5289,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              setExpandedPromoOrders(isExpanded ? null : promo.code)
+                              setExpandedPromoOrders(isExpanded ? null : promoKey)
                             }
                             className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50"
                           >
@@ -5324,12 +5404,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setOfferIncludeLetter(true);
                       setOfferIncludeInterview(false);
                       setOfferIncludeAdaptations(false);
+                      setOfferIncludeEnglishCv(false);
+                    } else if (nextKind === 'english_cv') {
+                      setOfferIncludeWord(true);
+                      setOfferIncludeLetter(false);
+                      setOfferIncludeInterview(false);
+                      setOfferIncludeAdaptations(false);
+                      setOfferIncludeEnglishCv(true);
                     }
                   }}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
                 >
                   <option value="cover_letter">Lettre de motivation seule</option>
                   <option value="cv">CV seul</option>
+                  <option value="english_cv">CV en anglais (Traduction IA)</option>
                   <option value="pack">Pack CV + lettre de motivation</option>
                   <option value="full_pack">
                     Pack complet (CV + Lettre + Entretien + Adaptations)
@@ -5408,6 +5496,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   />
                   Adaptations incluses
                 </label>
+                <label className="flex items-center gap-1.5 col-span-2">
+                  <input
+                    type="checkbox"
+                    checked={offerIncludeEnglishCv}
+                    onChange={(e) => setOfferIncludeEnglishCv(e.target.checked)}
+                  />
+                  CV en anglais inclus (traduction IA + export EN)
+                </label>
               </div>
               <div className="flex gap-2">
                 <button
@@ -5435,6 +5531,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setOfferIncludeLetter(false);
                       setOfferIncludeInterview(false);
                       setOfferIncludeAdaptations(true);
+                      setOfferIncludeEnglishCv(false);
                       setOfferBadgeLabel('');
                     }}
                     className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
@@ -5623,10 +5720,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     ? 'Pack complet'
                                     : kind === 'pack'
                                     ? 'Pack'
+                                    : kind === 'english_cv'
+                                    ? 'CV anglais'
                                     : kind === 'cv'
                                     ? 'CV'
                                     : 'Autre'}
                                 </span>
+                                {o.includeEnglishCv && kind !== 'english_cv' && (
+                                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
+                                    EN inclus
+                                  </span>
+                                )}
                                 <span className="text-[10px] font-mono-tabular text-slate-400">
                                   #{o.id}
                                 </span>
@@ -5668,6 +5772,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                       : resolvedKind === 'cv' ||
                                           resolvedKind === 'pack' ||
                                           resolvedKind === 'full_pack'
+                                  );
+                                  setOfferIncludeEnglishCv(
+                                    Boolean(o.includeEnglishCv) || resolvedKind === 'english_cv'
                                   );
                                   setOfferBadgeLabel(o.badgeLabel || '');
                                 }}

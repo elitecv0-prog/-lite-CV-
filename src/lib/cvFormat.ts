@@ -1,0 +1,289 @@
+import type {
+  CvData,
+  CvFormat,
+  CvLanguage,
+  CvPageFormat,
+  CvTemplate,
+  InternationalZone,
+} from '../types/cv.ts';
+
+export const CV_FORMAT_PHOTO_NOTICE =
+  "Les CV pour le Canada et les pays anglophones n'incluent généralement pas de photo.";
+
+export interface NormalizedCvFormat {
+  cvFormat: CvFormat;
+  cvLanguage: CvLanguage;
+  internationalZone: InternationalZone;
+  pageFormat: CvPageFormat;
+  isNorthAmericaOrEn: boolean;
+  hidePhoto: boolean;
+  hideSkillBars: boolean;
+  pageDimensionsPx: { width: number; height: number };
+  docxPageSizeDxa: { width: number; height: number };
+}
+
+export function normalizeCvFormat(cv?: Partial<CvData> | null): NormalizedCvFormat {
+  const rawFormat = cv?.cvFormat;
+  const cvFormat: CvFormat =
+    rawFormat === 'canada' || rawFormat === 'international_en' ? rawFormat : 'fr_afrique';
+
+  const internationalZone: InternationalZone =
+    cv?.internationalZone === 'usa' ? 'usa' : 'uk_europe';
+
+  let cvLanguage: CvLanguage = 'fr';
+  if (cvFormat === 'international_en') {
+    cvLanguage = 'en';
+  } else if (cvFormat === 'canada') {
+    cvLanguage = cv?.cvLanguage === 'fr' ? 'fr' : 'en';
+  } else {
+    cvLanguage = 'fr';
+  }
+
+  let pageFormat: CvPageFormat = 'a4';
+  if (cvFormat === 'canada') {
+    pageFormat = 'letter';
+  } else if (cvFormat === 'international_en') {
+    pageFormat = internationalZone === 'usa' ? 'letter' : 'a4';
+  } else {
+    pageFormat = 'a4';
+  }
+
+  const isNorthAmericaOrEn = cvFormat === 'canada' || cvFormat === 'international_en';
+
+  return {
+    cvFormat,
+    cvLanguage,
+    internationalZone,
+    pageFormat,
+    isNorthAmericaOrEn,
+    hidePhoto: isNorthAmericaOrEn,
+    hideSkillBars: isNorthAmericaOrEn,
+    pageDimensionsPx:
+      pageFormat === 'letter' ? { width: 816, height: 1056 } : { width: 794, height: 1123 },
+    docxPageSizeDxa:
+      pageFormat === 'letter' ? { width: 12240, height: 15840 } : { width: 11906, height: 16838 },
+  };
+}
+
+export interface CvSectionHeadings {
+  contact: string;
+  summary: string;
+  experience: string;
+  experienceCont: string;
+  education: string;
+  educationCont: string;
+  skills: string;
+  languages: string;
+  qualities: string;
+  certifications: string;
+  projects: string;
+  projectsCont: string;
+  interests: string;
+  emptyFullName: string;
+  emptyHeadline: string;
+  multiPageNotice: (pageCount: number, pageFormat: CvPageFormat) => string;
+}
+
+export function getCvSectionHeadings(cv?: Partial<CvData> | null): CvSectionHeadings {
+  const meta = normalizeCvFormat(cv);
+  if (meta.cvLanguage === 'en') {
+    return {
+      contact: 'Contact',
+      summary: 'Professional Summary',
+      experience: 'Work Experience',
+      experienceCont: 'Work Experience (cont.)',
+      education: 'Education',
+      educationCont: 'Education (cont.)',
+      skills: 'Skills',
+      languages: 'Languages',
+      qualities: 'Core Strengths',
+      certifications: 'Certifications',
+      projects: 'Projects',
+      projectsCont: 'Projects (cont.)',
+      interests: 'Interests',
+      emptyFullName: 'Your Full Name',
+      emptyHeadline: 'Target Job Title',
+      multiPageNotice: (pageCount, pageFormat) =>
+        `Your resume spans ${pageCount} ${pageFormat === 'letter' ? 'Letter' : 'A4'} pages cleanly with no split sections.`,
+    };
+  }
+  if (meta.cvFormat === 'canada') {
+    return {
+      contact: 'Coordonnées',
+      summary: 'Profil professionnel',
+      experience: 'Expérience professionnelle',
+      experienceCont: 'Expérience professionnelle (suite)',
+      education: 'Formation',
+      educationCont: 'Formation (suite)',
+      skills: 'Compétences',
+      languages: 'Langues',
+      qualities: 'Qualités clés',
+      certifications: 'Certifications',
+      projects: 'Projets',
+      projectsCont: 'Projets (suite)',
+      interests: 'Intérêts',
+      emptyFullName: 'Votre Nom Complet',
+      emptyHeadline: 'Poste visé',
+      multiPageNotice: (pageCount) =>
+        `Votre CV tient proprement sur ${pageCount} pages Letter sans couper de rubrique.`,
+    };
+  }
+  return {
+    contact: 'Coordonnées',
+    summary: 'Profil professionnel',
+    experience: 'Expériences professionnelles',
+    experienceCont: 'Expériences professionnelles (suite)',
+    education: 'Formation',
+    educationCont: 'Formation (suite)',
+    skills: 'Compétences',
+    languages: 'Langues',
+    qualities: 'Qualités',
+    certifications: 'Certifications',
+    projects: 'Projets clés & réalisations',
+    projectsCont: 'Projets clés & réalisations (suite)',
+    interests: 'Centres d’intérêt',
+    emptyFullName: 'Votre Nom Complet',
+    emptyHeadline: 'Intitulé du poste visé',
+    multiPageNotice: (pageCount, pageFormat) =>
+      `Votre CV tient proprement sur ${pageCount} pages ${pageFormat === 'letter' ? 'Letter' : 'A4'} sans couper de rubrique.`,
+  };
+}
+
+const FR_MONTH_TO_EN: [RegExp, string][] = [
+  [/\bjanvier\b|\bjanv\.?/gi, 'Jan'],
+  [/\bf[eé]vrier\b|\bf[eé]vr\.?/gi, 'Feb'],
+  [/\bmars\b|\bmar\.?/gi, 'Mar'],
+  [/\bavril\b|\bavr\.?/gi, 'Apr'],
+  [/\bmai\b/gi, 'May'],
+  [/\bjuin\b/gi, 'Jun'],
+  [/\bjuillet\b|\bjuil\.?/gi, 'Jul'],
+  [/\bao[uû]t\b/gi, 'Aug'],
+  [/\bseptembre\b|\bsept\.?/gi, 'Sep'],
+  [/\boctobre\b|\boct\.?/gi, 'Oct'],
+  [/\bnovembre\b|\bnov\.?/gi, 'Nov'],
+  [/\bd[eé]cembre\b|\bd[eé]c\.?/gi, 'Dec'],
+];
+
+const EN_MONTH_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+const FR_CA_MONTH_SHORT = [
+  'Janv.',
+  'Févr.',
+  'Mars',
+  'Avr.',
+  'Mai',
+  'Juin',
+  'Juil.',
+  'Août',
+  'Sept.',
+  'Oct.',
+  'Nov.',
+  'Déc.',
+];
+
+const FR_MONTH_TO_CA_FR: [RegExp, string][] = [
+  [/\bjanvier\b|\bjanv\.?/gi, 'Janv.'],
+  [/\bf[eé]vrier\b|\bf[eé]vr\.?/gi, 'Févr.'],
+  [/\bmars\b/gi, 'Mars'],
+  [/\bavril\b|\bavr\.?/gi, 'Avr.'],
+  [/\bmai\b/gi, 'Mai'],
+  [/\bjuin\b/gi, 'Juin'],
+  [/\bjuillet\b|\bjuil\.?/gi, 'Juil.'],
+  [/\bao[uû]t\b/gi, 'Août'],
+  [/\bseptembre\b|\bsept\.?/gi, 'Sept.'],
+  [/\boctobre\b|\boct\.?/gi, 'Oct.'],
+  [/\bnovembre\b|\bnov\.?/gi, 'Nov.'],
+  [/\bd[eé]cembre\b|\bd[eé]c\.?/gi, 'Déc.'],
+];
+
+export function formatCvPeriodForFormat(period: string, cv?: Partial<CvData> | null): string {
+  const raw = String(period || '').trim();
+  if (!raw) return '';
+  const meta = normalizeCvFormat(cv);
+  if (meta.cvFormat === 'fr_afrique') return raw;
+
+  let formatted = raw;
+  if (meta.cvLanguage === 'en') {
+    formatted = formatted.replace(/\b(\d{1,2})\/(\d{4})\b/g, (_m, mm, yyyy) => {
+      const idx = Number(mm) - 1;
+      if (idx >= 0 && idx < 12) return `${EN_MONTH_SHORT[idx]} ${yyyy}`;
+      return `${mm}/${yyyy}`;
+    });
+    for (const [rx, enName] of FR_MONTH_TO_EN) {
+      formatted = formatted.replace(rx, enName);
+    }
+    formatted = formatted.replace(
+      /\b(pr[eé]sent|aujourd'?hui|en\s+cours|actuel(lement)?|[àa]\s+ce\s+jour)\b/gi,
+      'Present'
+    );
+    formatted = formatted.replace(/\bdepuis\s+/gi, 'Since ');
+    return formatted.replace(/\s*[-–—]\s*/g, ' – ');
+  }
+
+  // Canada (FR)
+  formatted = formatted.replace(/\b(\d{1,2})\/(\d{4})\b/g, (_m, mm, yyyy) => {
+    const idx = Number(mm) - 1;
+    if (idx >= 0 && idx < 12) return `${FR_CA_MONTH_SHORT[idx]} ${yyyy}`;
+    return `${mm}/${yyyy}`;
+  });
+  for (const [rx, frName] of FR_MONTH_TO_CA_FR) {
+    formatted = formatted.replace(rx, frName);
+  }
+  formatted = formatted.replace(
+    /\b(present|aujourd'?hui|en\s+cours|actuel(lement)?|[àa]\s+ce\s+jour)\b/gi,
+    'Présent'
+  );
+  return formatted.replace(/\s*[-–—]\s*/g, ' – ');
+}
+
+const CANADA_RECOMMENDED_LAYOUTS = new Set([
+  'classic-serif',
+  'ats-clean',
+  'swiss-grid',
+  'timeline-pro',
+  'card-sections',
+]);
+
+export function getTemplateCanadaStatus(tpl: Pick<CvTemplate, 'hasPhoto' | 'isAts' | 'layout'>): {
+  status: 'recommended' | 'warning';
+  badgeText: string;
+} {
+  const recommended =
+    !tpl.hasPhoto && tpl.isAts && CANADA_RECOMMENDED_LAYOUTS.has(tpl.layout);
+  if (recommended) {
+    return {
+      status: 'recommended',
+      badgeText: 'Recommandé pour le Canada',
+    };
+  }
+  return {
+    status: 'warning',
+    badgeText: 'Ce modèle est peu adapté aux candidatures au Canada',
+  };
+}
+
+export function formatCvFormatBadgeLabel(cv?: Partial<CvData> | null): string {
+  const meta = normalizeCvFormat(cv);
+  if (meta.cvFormat === 'canada') {
+    return meta.cvLanguage === 'fr' ? 'Canada (Français) · Letter' : 'Canada (English) · Letter';
+  }
+  if (meta.cvFormat === 'international_en') {
+    return meta.internationalZone === 'usa'
+      ? 'Anglais international (USA) · Letter'
+      : 'Anglais international (UK/Europe) · A4';
+  }
+  return 'France / Afrique · A4';
+}

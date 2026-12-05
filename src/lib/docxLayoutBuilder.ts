@@ -13,6 +13,12 @@ import {
   WidthType,
 } from 'docx';
 import { computeCvDensity } from './cvDensity.ts';
+import {
+  formatCvPeriodForFormat,
+  getCvSectionHeadings,
+  normalizeCvFormat,
+  type CvSectionHeadings,
+} from './cvFormat.ts';
 import { formatLanguageDisplayLabel } from './languageUtils.ts';
 import type { CvData } from '../types/cv.ts';
 
@@ -34,8 +40,19 @@ function sc(val: number, scale: number): number {
   return Math.max(20, Math.round(val * scale));
 }
 
-function fs(base: number, delta: number): number {
-  return Math.max(16, base + delta);
+function hp(pt: number): number {
+  return Math.max(16, Math.round(pt * 2));
+}
+
+interface DocxTypoSizes {
+  bodyHp: number;
+  headingHp: number;
+  expTitleHp: number;
+  metaHp: number;
+  nameHp: number;
+  sidebarNameHp: number;
+  headlineHp: number;
+  lineSpacing: number;
 }
 
 function buildSectionHeading(
@@ -43,7 +60,7 @@ function buildSectionHeading(
   colorHex: string,
   borderColorHex: string,
   font: string,
-  size: number,
+  sizeHp: number,
   spacingScale: number
 ): Paragraph {
   return new Paragraph({
@@ -64,7 +81,7 @@ function buildSectionHeading(
         text: title.toUpperCase(),
         bold: true,
         color: colorHex,
-        size,
+        size: sizeHp,
         font,
       }),
     ],
@@ -76,7 +93,8 @@ function buildExperienceParagraphs(
   accentHex: string,
   font: string,
   spacingScale: number,
-  fontDelta: number
+  typo: DocxTypoSizes,
+  headings: CvSectionHeadings
 ): Paragraph[] {
   const out: Paragraph[] = [];
   const valid = (cv.experiences || []).filter(
@@ -86,11 +104,11 @@ function buildExperienceParagraphs(
 
   out.push(
     buildSectionHeading(
-      'Expériences professionnelles',
+      headings.experience,
       accentHex,
       accentHex,
       font,
-      fs(21, fontDelta),
+      typo.headingHp,
       spacingScale
     )
   );
@@ -110,7 +128,7 @@ function buildExperienceParagraphs(
                 new TextRun({
                   text: exp.role,
                   bold: true,
-                  size: fs(22, fontDelta),
+                  size: typo.expTitleHp,
                   color: '0F172A',
                   font,
                 }),
@@ -121,7 +139,7 @@ function buildExperienceParagraphs(
                 new TextRun({
                   text: exp.role ? ` — ${exp.company}` : exp.company,
                   bold: true,
-                  size: fs(21, fontDelta),
+                  size: typo.bodyHp,
                   color: accentHex,
                   font,
                 }),
@@ -139,9 +157,14 @@ function buildExperienceParagraphs(
           spacing: { after: sc(50, spacingScale) },
           children: [
             new TextRun({
-              text: [exp.period, exp.location].filter(Boolean).join(' · '),
+              text: [
+                exp.period ? formatCvPeriodForFormat(exp.period, cv) : '',
+                exp.location,
+              ]
+                .filter(Boolean)
+                .join(' · '),
               italics: true,
-              size: fs(18, fontDelta),
+              size: typo.metaHp,
               color: '64748B',
               font,
             }),
@@ -156,11 +179,11 @@ function buildExperienceParagraphs(
           bullet: { level: 0 },
           keepLines: true,
           keepNext: idx === 0 && validHighlights.length > 1,
-          spacing: { after: sc(35, spacingScale) },
+          spacing: { after: sc(35, spacingScale), line: typo.lineSpacing },
           children: [
             new TextRun({
               text: h,
-              size: fs(20, fontDelta),
+              size: typo.bodyHp,
               color: '334155',
               font,
             }),
@@ -177,7 +200,8 @@ function buildEducationParagraphs(
   accentHex: string,
   font: string,
   spacingScale: number,
-  fontDelta: number
+  typo: DocxTypoSizes,
+  headings: CvSectionHeadings
 ): Paragraph[] {
   const out: Paragraph[] = [];
   const valid = (cv.education || []).filter(
@@ -186,7 +210,7 @@ function buildEducationParagraphs(
   if (valid.length === 0) return out;
 
   out.push(
-    buildSectionHeading('Formation', accentHex, accentHex, font, fs(21, fontDelta), spacingScale)
+    buildSectionHeading(headings.education, accentHex, accentHex, font, typo.headingHp, spacingScale)
   );
   for (const edu of valid) {
     const hasDetails = Boolean(edu.period || edu.details);
@@ -201,7 +225,7 @@ function buildEducationParagraphs(
                 new TextRun({
                   text: edu.degree,
                   bold: true,
-                  size: fs(21, fontDelta),
+                  size: typo.expTitleHp,
                   color: '0F172A',
                   font,
                 }),
@@ -211,7 +235,7 @@ function buildEducationParagraphs(
             ? [
                 new TextRun({
                   text: edu.degree ? ` — ${edu.school}` : edu.school,
-                  size: fs(20, fontDelta),
+                  size: typo.bodyHp,
                   color: accentHex,
                   bold: true,
                   font,
@@ -228,8 +252,13 @@ function buildEducationParagraphs(
           spacing: { after: sc(50, spacingScale) },
           children: [
             new TextRun({
-              text: [edu.period, edu.details].filter(Boolean).join(' · '),
-              size: fs(18, fontDelta),
+              text: [
+                edu.period ? formatCvPeriodForFormat(edu.period, cv) : '',
+                edu.details,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              size: typo.metaHp,
               color: '64748B',
               font,
             }),
@@ -246,7 +275,8 @@ function buildProjectsParagraphs(
   accentHex: string,
   font: string,
   spacingScale: number,
-  fontDelta: number
+  typo: DocxTypoSizes,
+  headings: CvSectionHeadings
 ): Paragraph[] {
   const out: Paragraph[] = [];
   const valid = (cv.projects || []).filter((p) => p.title || p.description || p.role);
@@ -254,15 +284,16 @@ function buildProjectsParagraphs(
 
   out.push(
     buildSectionHeading(
-      'Projets et réalisations',
+      headings.projects,
       accentHex,
       accentHex,
       font,
-      fs(21, fontDelta),
+      typo.headingHp,
       spacingScale
     )
   );
   for (const proj of valid) {
+    const fmtPeriod = proj.period ? formatCvPeriodForFormat(proj.period, cv) : '';
     out.push(
       new Paragraph({
         keepNext: Boolean(proj.description),
@@ -274,7 +305,7 @@ function buildProjectsParagraphs(
                 new TextRun({
                   text: proj.title,
                   bold: true,
-                  size: fs(21, fontDelta),
+                  size: typo.expTitleHp,
                   color: '0F172A',
                   font,
                 }),
@@ -284,14 +315,14 @@ function buildProjectsParagraphs(
             ? [
                 new TextRun({
                   text: proj.title ? ` — ${proj.role}` : proj.role,
-                  size: fs(20, fontDelta),
+                  size: typo.bodyHp,
                   color: accentHex,
                   font,
                 }),
               ]
             : []),
-          ...(proj.period
-            ? [new TextRun({ text: ` (${proj.period})`, size: fs(18, fontDelta), color: '64748B', font })]
+          ...(fmtPeriod
+            ? [new TextRun({ text: ` (${fmtPeriod})`, size: typo.metaHp, color: '64748B', font })]
             : []),
         ],
       })
@@ -300,9 +331,9 @@ function buildProjectsParagraphs(
       out.push(
         new Paragraph({
           keepLines: true,
-          spacing: { after: sc(60, spacingScale) },
+          spacing: { after: sc(60, spacingScale), line: typo.lineSpacing },
           children: [
-            new TextRun({ text: proj.description, size: fs(19, fontDelta), color: '334155', font }),
+            new TextRun({ text: proj.description, size: typo.bodyHp, color: '334155', font }),
           ],
         })
       );
@@ -316,7 +347,7 @@ function buildExtraSectionsParagraphs(
   accentHex: string,
   font: string,
   spacingScale: number,
-  fontDelta: number
+  typo: DocxTypoSizes
 ): Paragraph[] {
   const out: Paragraph[] = [];
   if (!extraSections || extraSections.length === 0) return out;
@@ -324,15 +355,15 @@ function buildExtraSectionsParagraphs(
     const items = (sec.items || []).map((i) => i.trim()).filter(Boolean);
     if (!sec.title || items.length === 0) continue;
     out.push(
-      buildSectionHeading(sec.title, accentHex, accentHex, font, fs(21, fontDelta), spacingScale)
+      buildSectionHeading(sec.title, accentHex, accentHex, font, typo.headingHp, spacingScale)
     );
     for (const item of items) {
       out.push(
         new Paragraph({
           bullet: { level: 0 },
           keepLines: true,
-          spacing: { after: sc(35, spacingScale) },
-          children: [new TextRun({ text: item, size: fs(20, fontDelta), color: '334155', font })],
+          spacing: { after: sc(35, spacingScale), line: typo.lineSpacing },
+          children: [new TextRun({ text: item, size: typo.bodyHp, color: '334155', font })],
         })
       );
     }
@@ -347,22 +378,24 @@ function buildMetaParagraphs(
   borderHex: string,
   bodyHex: string,
   spacingScale: number,
-  fontDelta: number,
+  typo: DocxTypoSizes,
+  headings: CvSectionHeadings,
+  hideSkillBars: boolean,
   asList = false
 ): Paragraph[] {
   const out: Paragraph[] = [];
 
   if (cv.skills && cv.skills.length > 0) {
     out.push(
-      buildSectionHeading('Compétences', headingHex, borderHex, font, fs(19, fontDelta), spacingScale)
+      buildSectionHeading(headings.skills, headingHex, borderHex, font, typo.headingHp, spacingScale)
     );
-    if (asList) {
+    if (asList || hideSkillBars) {
       for (const s of cv.skills) {
         out.push(
           new Paragraph({
             keepLines: true,
             spacing: { after: sc(40, spacingScale) },
-            children: [new TextRun({ text: `• ${s}`, size: fs(19, fontDelta), color: bodyHex, font })],
+            children: [new TextRun({ text: `• ${s}`, size: typo.metaHp, color: bodyHex, font })],
           })
         );
       }
@@ -370,11 +403,11 @@ function buildMetaParagraphs(
       out.push(
         new Paragraph({
           keepLines: true,
-          spacing: { after: sc(90, spacingScale) },
+          spacing: { after: sc(90, spacingScale), line: typo.lineSpacing },
           children: [
             new TextRun({
               text: cv.skills.join('  •  '),
-              size: fs(19, fontDelta),
+              size: typo.metaHp,
               color: bodyHex,
               font,
             }),
@@ -386,7 +419,7 @@ function buildMetaParagraphs(
 
   if (cv.languages && cv.languages.length > 0) {
     out.push(
-      buildSectionHeading('Langues', headingHex, borderHex, font, fs(19, fontDelta), spacingScale)
+      buildSectionHeading(headings.languages, headingHex, borderHex, font, typo.headingHp, spacingScale)
     );
     const gaugeColor = bodyHex === 'F1F5F9' ? 'E2E8F0' : headingHex;
     for (const rawLang of cv.languages) {
@@ -394,20 +427,27 @@ function buildMetaParagraphs(
       const sepIdx = display.indexOf(' — ');
       const langName = sepIdx >= 0 ? display.slice(0, sepIdx) : display;
       const langLevel = sepIdx >= 0 ? display.slice(sepIdx) : '';
-      const dotBar = hasLevel ? `  ${'●'.repeat(dots)}${'○'.repeat(5 - dots)}` : '';
+      const dotBar = !hideSkillBars && hasLevel ? `  ${'●'.repeat(dots)}${'○'.repeat(5 - dots)}` : '';
 
       out.push(
         new Paragraph({
           keepLines: true,
           spacing: { after: sc(35, spacingScale) },
           children: [
-            new TextRun({ text: '• ', size: fs(19, fontDelta), color: bodyHex, font }),
-            new TextRun({ text: langName, bold: true, size: fs(19, fontDelta), color: bodyHex, font }),
+            new TextRun({ text: '• ', size: typo.metaHp, color: bodyHex, font }),
+            new TextRun({ text: langName, bold: true, size: typo.metaHp, color: bodyHex, font }),
             ...(langLevel
-              ? [new TextRun({ text: langLevel, size: fs(19, fontDelta), color: bodyHex, font })]
+              ? [new TextRun({ text: langLevel, size: typo.metaHp, color: bodyHex, font })]
               : []),
             ...(dotBar
-              ? [new TextRun({ text: dotBar, size: fs(16, fontDelta), color: gaugeColor, font })]
+              ? [
+                  new TextRun({
+                    text: dotBar,
+                    size: Math.max(15, typo.metaHp - 3),
+                    color: gaugeColor,
+                    font,
+                  }),
+                ]
               : []),
           ],
         })
@@ -417,7 +457,7 @@ function buildMetaParagraphs(
 
   if (cv.qualities && cv.qualities.length > 0) {
     out.push(
-      buildSectionHeading('Qualités', headingHex, borderHex, font, fs(19, fontDelta), spacingScale)
+      buildSectionHeading(headings.qualities, headingHex, borderHex, font, typo.headingHp, spacingScale)
     );
     out.push(
       new Paragraph({
@@ -426,7 +466,7 @@ function buildMetaParagraphs(
         children: [
           new TextRun({
             text: cv.qualities.join('  •  '),
-            size: fs(19, fontDelta),
+            size: typo.metaHp,
             color: bodyHex,
             font,
           }),
@@ -438,11 +478,11 @@ function buildMetaParagraphs(
   if (cv.certifications && cv.certifications.length > 0) {
     out.push(
       buildSectionHeading(
-        'Certifications',
+        headings.certifications,
         headingHex,
         borderHex,
         font,
-        fs(19, fontDelta),
+        typo.headingHp,
         spacingScale
       )
     );
@@ -451,7 +491,7 @@ function buildMetaParagraphs(
         new Paragraph({
           keepLines: true,
           spacing: { after: sc(35, spacingScale) },
-          children: [new TextRun({ text: `• ${cert}`, size: fs(19, fontDelta), color: bodyHex, font })],
+          children: [new TextRun({ text: `• ${cert}`, size: typo.metaHp, color: bodyHex, font })],
         })
       );
     }
@@ -460,11 +500,11 @@ function buildMetaParagraphs(
   if (cv.interests && cv.interests.length > 0) {
     out.push(
       buildSectionHeading(
-        "Centres d'intérêt",
+        headings.interests,
         headingHex,
         borderHex,
         font,
-        fs(19, fontDelta),
+        typo.headingHp,
         spacingScale
       )
     );
@@ -475,7 +515,7 @@ function buildMetaParagraphs(
         children: [
           new TextRun({
             text: cv.interests.join('  ·  '),
-            size: fs(19, fontDelta),
+            size: typo.metaHp,
             color: bodyHex,
             font,
           }),
@@ -504,9 +544,23 @@ export function buildLayoutPreservingDocxDocument(
   const layoutStyle = meta.layoutStyle || 'single-col';
   const font = meta.fontFamily || (cv.fontFamily === 'serif' ? 'Georgia' : 'Calibri');
 
+  const formatMeta = normalizeCvFormat(cv);
+  const headings = getCvSectionHeadings(cv);
+  const isLetter = formatMeta.pageFormat === 'letter';
+  const pageSizeDxa = formatMeta.docxPageSizeDxa;
+
   const density = computeCvDensity(cv);
   const spacingScale = density.docxScale;
-  const fontDelta = density.docxFontDelta;
+  const typo: DocxTypoSizes = {
+    bodyHp: hp(density.bodySizePt),
+    headingHp: hp(density.headingSizePt), // Strictly selected size + 2 pt
+    expTitleHp: hp(density.expTitleSizePt),
+    metaHp: hp(density.metaSizePt),
+    nameHp: hp(density.nameSizePt),
+    sidebarNameHp: hp(density.sidebarNameSizePt),
+    headlineHp: hp(density.headlineSizePt),
+    lineSpacing: Math.round(density.lineHeight * 240),
+  };
 
   const contacts = [cv.email, cv.phone, cv.location, cv.website].filter(Boolean);
 
@@ -528,7 +582,7 @@ export function buildLayoutPreservingDocxDocument(
             new TextRun({
               text: cv.fullName || '',
               bold: true,
-              size: fs(32, fontDelta),
+              size: typo.sidebarNameHp,
               color: sbHeadingHex,
               font,
             }),
@@ -540,7 +594,7 @@ export function buildLayoutPreservingDocxDocument(
             new TextRun({
               text: cv.headline || '',
               bold: true,
-              size: fs(21, fontDelta),
+              size: typo.headlineHp,
               color: sbBodyHex,
               font,
             }),
@@ -551,11 +605,11 @@ export function buildLayoutPreservingDocxDocument(
       if (contacts.length > 0) {
         sidebarChildren.push(
           buildSectionHeading(
-            'Coordonnées',
+            headings.contact,
             sbHeadingHex,
             sbBorderHex,
             font,
-            fs(19, fontDelta),
+            typo.headingHp,
             spacingScale
           )
         );
@@ -563,7 +617,7 @@ export function buildLayoutPreservingDocxDocument(
           sidebarChildren.push(
             new Paragraph({
               spacing: { after: sc(40, spacingScale) },
-              children: [new TextRun({ text: c, size: fs(18, fontDelta), color: sbBodyHex, font })],
+              children: [new TextRun({ text: c, size: typo.metaHp, color: sbBodyHex, font })],
             })
           );
         }
@@ -578,7 +632,9 @@ export function buildLayoutPreservingDocxDocument(
         sbBorderHex,
         sbBodyHex,
         spacingScale,
-        fontDelta,
+        typo,
+        headings,
+        formatMeta.hideSkillBars,
         true
       )
     );
@@ -593,7 +649,7 @@ export function buildLayoutPreservingDocxDocument(
             new TextRun({
               text: cv.fullName || '',
               bold: true,
-              size: fs(36, fontDelta),
+              size: typo.nameHp,
               color: '0F172A',
               font,
             }),
@@ -605,7 +661,7 @@ export function buildLayoutPreservingDocxDocument(
             new TextRun({
               text: cv.headline || '',
               bold: true,
-              size: fs(23, fontDelta),
+              size: typo.headlineHp,
               color: accentHex,
               font,
             }),
@@ -619,7 +675,7 @@ export function buildLayoutPreservingDocxDocument(
             children: [
               new TextRun({
                 text: contacts.join('  •  '),
-                size: fs(19, fontDelta),
+                size: typo.metaHp,
                 color: '475569',
                 font,
               }),
@@ -632,32 +688,36 @@ export function buildLayoutPreservingDocxDocument(
     if (cv.summary) {
       mainChildren.push(
         buildSectionHeading(
-          'Profil professionnel',
+          headings.summary,
           accentHex,
           accentHex,
           font,
-          fs(21, fontDelta),
+          typo.headingHp,
           spacingScale
         )
       );
       mainChildren.push(
         new Paragraph({
           keepLines: true,
-          spacing: { after: sc(120, spacingScale) },
-          children: [new TextRun({ text: cv.summary, size: fs(20, fontDelta), color: '1E293B', font })],
+          spacing: { after: sc(120, spacingScale), line: typo.lineSpacing },
+          children: [new TextRun({ text: cv.summary, size: typo.bodyHp, color: '1E293B', font })],
         })
       );
     }
 
     mainChildren.push(
-      ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-      ...buildEducationParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-      ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-      ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, fontDelta)
+      ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+      ...buildEducationParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+      ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+      ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, typo)
     );
 
+    const sidebarWidth = isLetter ? 3880 : 3760;
+    const mainWidth = isLetter ? 7520 : 7306;
+    const totalTableWidth = sidebarWidth + mainWidth;
+
     const sidebarCell = new TableCell({
-      width: { size: 3760, type: WidthType.DXA },
+      width: { size: sidebarWidth, type: WidthType.DXA },
       verticalAlign: VerticalAlign.TOP,
       shading: { type: ShadingType.CLEAR, color: 'auto', fill: sidebarBgHex },
       margins: { top: 260, bottom: 260, left: 220, right: 220 },
@@ -665,14 +725,14 @@ export function buildLayoutPreservingDocxDocument(
     });
 
     const mainCell = new TableCell({
-      width: { size: 7306, type: WidthType.DXA },
+      width: { size: mainWidth, type: WidthType.DXA },
       verticalAlign: VerticalAlign.TOP,
       margins: { top: 260, bottom: 260, left: 260, right: 200 },
       children: mainChildren.length > 0 ? mainChildren : [new Paragraph('')],
     });
 
     const table = new Table({
-      width: { size: 11066, type: WidthType.DXA },
+      width: { size: totalTableWidth, type: WidthType.DXA },
       borders: NO_BORDERS,
       rows: [
         new TableRow({
@@ -687,7 +747,7 @@ export function buildLayoutPreservingDocxDocument(
         {
           properties: {
             page: {
-              size: { width: 11906, height: 16838 },
+              size: pageSizeDxa,
               margin: { top: 420, bottom: 420, left: 420, right: 420 },
             },
           },
@@ -702,15 +762,16 @@ export function buildLayoutPreservingDocxDocument(
 
   if (layoutStyle === 'top-banner') {
     const bannerBg = normalizeHex(meta.sidebarBgHex, accentHex);
+    const bannerWidth = isLetter ? 10800 : 10466;
     const bannerTable = new Table({
-      width: { size: 10466, type: WidthType.DXA },
+      width: { size: bannerWidth, type: WidthType.DXA },
       borders: NO_BORDERS,
       rows: [
         new TableRow({
           cantSplit: true,
           children: [
             new TableCell({
-              width: { size: 10466, type: WidthType.DXA },
+              width: { size: bannerWidth, type: WidthType.DXA },
               shading: { type: ShadingType.CLEAR, color: 'auto', fill: bannerBg },
               margins: { top: 240, bottom: 240, left: 280, right: 280 },
               children: [
@@ -720,7 +781,7 @@ export function buildLayoutPreservingDocxDocument(
                     new TextRun({
                       text: cv.fullName || '',
                       bold: true,
-                      size: fs(38, fontDelta),
+                      size: typo.nameHp,
                       color: 'FFFFFF',
                       font,
                     }),
@@ -732,7 +793,7 @@ export function buildLayoutPreservingDocxDocument(
                     new TextRun({
                       text: cv.headline || '',
                       bold: true,
-                      size: fs(23, fontDelta),
+                      size: typo.headlineHp,
                       color: 'E2E8F0',
                       font,
                     }),
@@ -744,7 +805,7 @@ export function buildLayoutPreservingDocxDocument(
                         children: [
                           new TextRun({
                             text: contacts.join('  •  '),
-                            size: fs(19, fontDelta),
+                            size: typo.metaHp,
                             color: 'F1F5F9',
                             font,
                           }),
@@ -770,7 +831,7 @@ export function buildLayoutPreservingDocxDocument(
           new TextRun({
             text: cv.fullName || '',
             bold: true,
-            size: fs(40, fontDelta),
+            size: typo.nameHp,
             color: '0F172A',
             font,
           }),
@@ -783,7 +844,7 @@ export function buildLayoutPreservingDocxDocument(
           new TextRun({
             text: cv.headline || '',
             bold: true,
-            size: fs(24, fontDelta),
+            size: typo.headlineHp,
             color: accentHex,
             font,
           }),
@@ -805,7 +866,7 @@ export function buildLayoutPreservingDocxDocument(
           children: [
             new TextRun({
               text: contacts.join('  •  '),
-              size: fs(20, fontDelta),
+              size: typo.metaHp,
               color: '475569',
               font,
             }),
@@ -818,29 +879,40 @@ export function buildLayoutPreservingDocxDocument(
   if (cv.summary) {
     children.push(
       buildSectionHeading(
-        'Profil professionnel',
+        headings.summary,
         accentHex,
         accentHex,
         font,
-        fs(21, fontDelta),
+        typo.headingHp,
         spacingScale
       )
     );
     children.push(
       new Paragraph({
         keepLines: true,
-        spacing: { after: sc(120, spacingScale) },
-        children: [new TextRun({ text: cv.summary, size: fs(20, fontDelta), color: '1E293B', font })],
+        spacing: { after: sc(120, spacingScale), line: typo.lineSpacing },
+        children: [new TextRun({ text: cv.summary, size: typo.bodyHp, color: '1E293B', font })],
       })
     );
   }
 
   children.push(
-    ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-    ...buildEducationParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-    ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, fontDelta),
-    ...buildMetaParagraphs(cv, font, accentHex, accentHex, '1E293B', spacingScale, fontDelta, false),
-    ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, fontDelta)
+    ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+    ...buildEducationParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+    ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, typo, headings),
+    ...buildMetaParagraphs(
+      cv,
+      font,
+      accentHex,
+      accentHex,
+      '1E293B',
+      spacingScale,
+      typo,
+      headings,
+      formatMeta.hideSkillBars,
+      false
+    ),
+    ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, typo)
   );
 
   return new Document({
@@ -848,7 +920,7 @@ export function buildLayoutPreservingDocxDocument(
       {
         properties: {
           page: {
-            size: { width: 11906, height: 16838 },
+            size: pageSizeDxa,
             margin: { top: 680, bottom: 680, left: 720, right: 720 },
           },
         },

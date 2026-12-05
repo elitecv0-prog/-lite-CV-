@@ -232,6 +232,29 @@ export const DEFAULT_OFFERS: OfferItem[] = [
     sortOrder: 4,
   },
   {
+    id: 'cv_anglais',
+    title: 'CV en anglais',
+    description:
+      'Traduction fidèle de votre CV en anglais professionnel (Canada, USA, UK/Europe) modifiable avant export PDF & Word.',
+    priceLabel: '2 000 FCFA',
+    priceAmount: 2000,
+    features: [
+      'Traduction complète vers l’anglais sans aucune donnée inventée',
+      'Vérification et édition de chaque champ avant validation',
+      'Format Letter (Canada / USA) ou A4 (UK / Europe) sans photo ni barres',
+      'Export PDF haute définition + Word (.docx) sans filigrane',
+    ],
+    active: true,
+    archived: false,
+    includeWord: true,
+    includeCoverLetter: false,
+    includeInterviewPrep: false,
+    includeAdaptations: false,
+    includeEnglishCv: true,
+    offerKind: 'english_cv',
+    sortOrder: 5,
+  },
+  {
     id: 'recharge_adaptations',
     title: 'Recharge d’adaptations à une offre',
     description: 'Nouveau lot d’adaptations ciblées de votre CV depuis votre espace client.',
@@ -249,7 +272,7 @@ export const DEFAULT_OFFERS: OfferItem[] = [
     includeInterviewPrep: false,
     includeAdaptations: true,
     offerKind: 'other',
-    sortOrder: 5,
+    sortOrder: 6,
   },
   {
     id: 'recharge_evaluations',
@@ -269,6 +292,6 @@ export const DEFAULT_OFFERS: OfferItem[] = [
     includeInterviewPrep: true,
     includeAdaptations: false,
     offerKind: 'other',
-    sortOrder: 6,
+    sortOrder: 7,
   },
 ];

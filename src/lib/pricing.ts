@@ -79,6 +79,7 @@ export const CANONICAL_TO_LEGACY_OFFER_IDS: Record<string, string[]> = {
   cv_seul: ['offer-cv-seul'],
   pack_cv_lettre: ['offer-pack-cv-lettre'],
   pack_complet: ['offer-pack-complet'],
+  cv_anglais: [],
   recharge_adaptations: [],
   recharge_evaluations: [],
 };
@@ -165,7 +166,10 @@ export function getMissingDefaultOffersForRecovery(
 }
 
 export function resolveOfferKind(
-  offer: Pick<OfferItem, 'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep'>
+  offer: Pick<
+    OfferItem,
+    'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep' | 'includeEnglishCv'
+  >
 ): OfferKind {
   if (offer.offerKind) return offer.offerKind;
   const t = (offer.title || '').toLowerCase();
@@ -177,6 +181,14 @@ export function resolveOfferKind(
     (offer.includeInterviewPrep && offer.includeCoverLetter)
   ) {
     return 'full_pack';
+  }
+  if (
+    id === 'cv_anglais' ||
+    id.includes('english') ||
+    id.includes('anglais') ||
+    (t.includes('anglais') && t.includes('cv'))
+  ) {
+    return 'english_cv';
   }
   if (
     id.includes('lettre-seule') ||
@@ -213,6 +225,16 @@ export function isFullPackOffer(
 ): boolean {
   if (!offer) return false;
   return resolveOfferKind(offer) === 'full_pack' || (Boolean(offer.includeInterviewPrep) && Boolean(offer.includeCoverLetter));
+}
+
+export function isEnglishCvOffer(
+  offer?: Pick<
+    OfferItem,
+    'id' | 'title' | 'offerKind' | 'includeCoverLetter' | 'includeInterviewPrep' | 'includeEnglishCv'
+  > | null
+): boolean {
+  if (!offer) return false;
+  return resolveOfferKind(offer) === 'english_cv' || offer.id === 'cv_anglais' || Boolean(offer.includeEnglishCv);
 }
 
 export function getOfferBadgeLabel(offer: OfferItem): string {
@@ -279,15 +301,21 @@ export function computePackSavings(
   return savings > 0 ? Math.round(savings) : 0;
 }
 
+export function sanitizePromoDisplayCode(raw: string): string {
+  return String(raw || '').trim();
+}
+
 export function normalizePromoCode(raw: string): string {
   return String(raw || '')
     .trim()
-    .toUpperCase()
-    .replace(/\s+/g, '');
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
 }
 
 export function isValidPromoCodeFormat(code: string): boolean {
-  return /^[A-Z0-9_-]{2,40}$/.test(code);
+  const trimmed = sanitizePromoDisplayCode(code);
+  return trimmed.length >= 1 && trimmed.length <= 60;
 }
 
 

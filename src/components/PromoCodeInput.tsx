@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { CheckCircle2, Loader2, Tag, X } from 'lucide-react';
-import { formatCurrencyAmount, normalizePromoCode } from '../lib/pricing';
+import { formatCurrencyAmount, isValidPromoCodeFormat, sanitizePromoDisplayCode } from '../lib/pricing';
 import type { CommerceSettings, OfferItem, PromoQuoteResult } from '../types/cv';
 
 export function getOrCreateGuestKey(): string {
@@ -33,15 +33,29 @@ export const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
   onQuoteChange,
   user,
 }) => {
-  const [inputCode, setInputCode] = useState(activePromoCode || '');
+  const [inputCode, setInputCode] = useState(
+    promoQuote?.valid && promoQuote.code ? promoQuote.code : activePromoCode || ''
+  );
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
+  useEffect(() => {
+    if (promoQuote?.valid && promoQuote.code) {
+      setInputCode(promoQuote.code);
+    } else if (activePromoCode) {
+      setInputCode(activePromoCode);
+    }
+  }, [activePromoCode, promoQuote?.valid, promoQuote?.code]);
+
   const handleApply = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const cleaned = normalizePromoCode(inputCode);
+    const cleaned = sanitizePromoDisplayCode(inputCode);
     if (!cleaned) {
       setErrorMsg('Saisissez un code promo.');
+      return;
+    }
+    if (!isValidPromoCodeFormat(cleaned)) {
+      setErrorMsg('Le code promo doit contenir entre 1 et 60 caractères.');
       return;
     }
     setLoading(true);
@@ -117,12 +131,12 @@ export const PromoCodeInput: React.FC<PromoCodeInputProps> = ({
           type="text"
           value={inputCode}
           onChange={(e) => {
-            setInputCode(e.target.value.toUpperCase());
+            setInputCode(e.target.value);
             if (errorMsg) setErrorMsg('');
           }}
-          placeholder="Ex : LANCEMENT"
-          maxLength={40}
-          className="flex-1 min-w-0 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
+          placeholder="Écrivez le mot de votre choix"
+          maxLength={60}
+          className="flex-1 min-w-0 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold tracking-wide text-[#0F172A] focus:outline-none focus:border-[#0F172A]"
         />
         <button
           type="submit"
