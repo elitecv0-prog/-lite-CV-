@@ -4,7 +4,20 @@ import type { DocxLayoutMeta } from './docxLayoutBuilder.ts';
 export const CV_FONT_SIZE_OPTIONS: readonly CvFontSize[] = [10, 11, 12, 13, 14, 16];
 export const DEFAULT_CV_FONT_SIZE: CvFontSize = 12;
 
-export function normalizeCvFontSize(value: unknown): CvFontSize {
+export function getDefaultCvFontSize(
+  cv?: Pick<CvData, 'cvFormat'> | null
+): CvFontSize {
+  const fmt = cv?.cvFormat;
+  if (fmt === 'canada' || fmt === 'international_en') {
+    return 11;
+  }
+  return 12;
+}
+
+export function normalizeCvFontSize(
+  value: unknown,
+  cv?: Pick<CvData, 'cvFormat'> | null
+): CvFontSize {
   const num = typeof value === 'string' ? Number(value) : value;
   if (typeof num === 'number' && Number.isFinite(num)) {
     const rounded = Math.round(num);
@@ -12,7 +25,7 @@ export function normalizeCvFontSize(value: unknown): CvFontSize {
       return rounded as CvFontSize;
     }
   }
-  return DEFAULT_CV_FONT_SIZE;
+  return getDefaultCvFontSize(cv);
 }
 
 export function ptToCssPx(pt: number): number {
@@ -83,7 +96,8 @@ export function computeCvDensity(cv: CvData, explicitFontSize?: unknown): CvDens
   const score = summaryChars + expChars + eduChars + projChars + metaWeight;
 
   const baseFontPt = normalizeCvFontSize(
-    explicitFontSize !== undefined ? explicitFontSize : cv.fontSize
+    explicitFontSize !== undefined ? explicitFontSize : cv.fontSize,
+    cv
   );
 
   // Strict typographic contract:

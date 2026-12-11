@@ -6,6 +6,8 @@ import {
   FileUp,
   Loader2,
   LogOut,
+  MessageCircle,
+  MessageSquare,
   PenLine,
   RotateCcw,
   Share2,
@@ -23,13 +25,15 @@ import {
   translateAuthErrorFr,
 } from '../lib/auth';
 import { APP_VERSION } from '../lib/appVersion';
+import { stripImportedBulletPrefix } from '../lib/cvContentRules';
 import { normalizeCvFontSize } from '../lib/cvDensity';
 import { fileToBase64 } from '../lib/exportCv';
 import {
-  getOfferPriceDisplay,
-  computePackSavings,
+  buildWhatsAppUrl,
+  computePackPricing,
   formatCurrencyAmount,
   getOfferBadgeLabel,
+  getOfferPriceDisplay,
   isFullPackOffer,
 } from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired } from '../lib/privateLinks';
@@ -45,6 +49,7 @@ import {
 } from '../types/cv';
 import { BrandLogo } from './BrandLogo';
 import { ImportVerificationPanel } from './ImportVerificationPanel';
+import { getOrCreateGuestKey, PromoCodeInput } from './PromoCodeInput';
 
 /* -------------------- PRICING MODAL -------------------- */
 export const PricingModal: React.FC<{
@@ -90,15 +95,33 @@ export const PricingModal: React.FC<{
           {activeOffers.map((offer) => {
             const fullPack = isFullPackOffer(offer);
             const badgeLabel = getOfferBadgeLabel(offer);
-            const packSavings = computePackSavings(activeOffers, offer, interviewSettings);
+            const packPricing = computePackPricing(activeOffers, offer, interviewSettings);
             const offerPromo =
               promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
                 ? promoQuote.offerPrices[offer.id]
                 : null;
             const effectiveAmount = offerPromo ? offerPromo.appliedPriceAmount : offer.priceAmount;
             const priceDisplay = getOfferPriceDisplay(effectiveAmount, commerce);
-            const normalPriceDisplay = offerPromo
-              ? getOfferPriceDisplay(offerPromo.normalPriceAmount, commerce)
+            const hasPromoDiscount = Boolean(
+              offerPromo && offerPromo.appliedPriceAmount < offerPromo.normalPriceAmount
+            );
+
+            // Seuls les packs gardent le prix normal barré (somme des éléments) et le badge « Économisez »
+            const packNormalReference = packPricing.isPack
+              ? packPricing.normalPriceAmount
+              : offerPromo?.normalPriceAmount ?? offer.priceAmount;
+            const packSavingsAmount = packPricing.isPack
+              ? Math.max(0, Math.round(packPricing.normalPriceAmount - effectiveAmount))
+              : 0;
+            const showPackSavings =
+              packPricing.isPack && packPricing.savingsAmount > 0 && packSavingsAmount > 0;
+            const showCrossedOutPrice =
+              showPackSavings || (!packPricing.isPack && hasPromoDiscount);
+            const crossedOutDisplay = showCrossedOutPrice
+              ? getOfferPriceDisplay(
+                  showPackSavings ? packNormalReference : offerPromo!.normalPriceAmount,
+                  commerce
+                )
               : null;
 
             return (
@@ -111,27 +134,27 @@ export const PricingModal: React.FC<{
                 }`}
               >
                 <div>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3">
+                    <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
                       {badgeLabel && (
                         <span className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-[#0F172A] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#E2C275]">
                           <Sparkles className="w-3 h-3" />
                           {badgeLabel}
                         </span>
                       )}
-                      <h3 className="text-base font-bold text-[#0F172A] font-display">
+                      <h3 className="text-base font-bold text-[#0F172A] font-display break-words">
                         {offer.title}
                       </h3>
-                      {packSavings > 0 && (
+                      {showPackSavings && (
                         <p className="mt-1 inline-block rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold text-emerald-700 font-mono-tabular">
-                          Économisez {formatCurrencyAmount(packSavings, commerce.primaryCurrency)}
+                          Économisez {formatCurrencyAmount(packSavingsAmount, commerce.primaryCurrency)}
                         </p>
                       )}
                     </div>
-                    <div className="text-right shrink-0">
-                      {normalPriceDisplay && offerPromo && offerPromo.appliedPriceAmount !== offerPromo.normalPriceAmount && (
+                    <div className="w-full sm:w-auto text-left sm:text-right sm:shrink-0 pt-0.5 sm:pt-0">
+                      {crossedOutDisplay && (
                         <span className="block text-xs line-through text-[#94A3B8] font-mono-tabular">
-                          {normalPriceDisplay.primaryText}
+                          {crossedOutDisplay.primaryText}
                         </span>
                       )}
                       <span className="block text-base sm:text-lg font-extrabold text-[#0F172A] font-mono-tabular">
@@ -145,7 +168,7 @@ export const PricingModal: React.FC<{
                     </div>
                   </div>
                   {offer.description && (
-                    <p className="mt-2 text-xs text-[#64748B] leading-relaxed">
+                    <p className="mt-2.5 text-xs text-[#64748B] leading-relaxed">
                       {offer.description}
                     </p>
                   )}
@@ -253,7 +276,9 @@ function cleanImportedText(val: unknown): string {
 
 function cleanImportedArray(arr: unknown): string[] {
   if (!Array.isArray(arr)) return [];
-  return arr.map((item) => cleanImportedText(item)).filter(Boolean);
+  return arr
+    .map((item) => stripImportedBulletPrefix(cleanImportedText(item)))
+    .filter(Boolean);
 }
 
 type PendingImportSource =
@@ -637,7 +662,7 @@ function normalizeImportedCv(raw: Partial<CvData> | undefined): CvData {
     location: cleanImportedText(src.location),
     website: cleanImportedText(src.website),
     fontFamily: src.fontFamily || 'sans',
-    fontSize: normalizeCvFontSize(src.fontSize),
+    fontSize: normalizeCvFontSize(src.fontSize, src),
     summary: cleanImportedText(src.summary),
     experiences: Array.isArray(src.experiences)
       ? src.experiences
@@ -1206,6 +1231,315 @@ export const AccountModal: React.FC<{
             )}
           </div>
         )}
+      </div>
+    </div>
+  );
+};
+
+/* -------------------- STANDALONE INTERVIEW PREP ORDER MODAL -------------------- */
+export const InterviewPrepOrderModal: React.FC<{
+  open: boolean;
+  offer: OfferItem | null;
+  commerce: CommerceSettings;
+  user: User | null;
+  savedCvs: UserCvDoc[];
+  activePromoCode: string;
+  promoQuote: PromoQuoteResult | null;
+  onPromoChange: (code: string, quote: PromoQuoteResult | null) => void;
+  onOpenInterviewWorkspace?: () => void;
+  onClose: () => void;
+}> = ({
+  open,
+  offer,
+  commerce,
+  user,
+  savedCvs,
+  activePromoCode,
+  promoQuote,
+  onPromoChange,
+  onOpenInterviewWorkspace,
+  onClose,
+}) => {
+  const [clientName, setClientName] = useState(user?.displayName || '');
+  const [clientContact, setClientContact] = useState(user?.email || '');
+  const [targetPoste, setTargetPoste] = useState('');
+  const [selectedCvId, setSelectedCvId] = useState<string>('');
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [createdOrder, setCreatedOrder] = useState<{
+    orderId: string;
+    whatsappUrl: string;
+    appliedPriceText: string;
+  } | null>(null);
+
+  if (!open || !offer) return null;
+
+  const offerQuote =
+    promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
+      ? promoQuote.offerPrices[offer.id]
+      : null;
+  const effectivePrice = offerQuote ? offerQuote.appliedPriceAmount : offer.priceAmount;
+  const priceDisplay = getOfferPriceDisplay(effectivePrice, commerce);
+  const hasPromoDiscount = Boolean(
+    offerQuote && offerQuote.appliedPriceAmount < offerQuote.normalPriceAmount
+  );
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setBusy(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (user) {
+        headers.Authorization = `Bearer ${await user.getIdToken()}`;
+      }
+      const guestKey = getOrCreateGuestKey();
+      const targetCvId = selectedCvId || guestKey;
+      const targetType = selectedCvId ? 'userCv' : 'other';
+      const resolvedName = (clientName || user?.displayName || 'Client Elite CV').trim();
+      const resolvedContact = (clientContact || user?.email || '').trim();
+
+      const resp = await fetch('/api/orders/checkout', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          targetType,
+          targetId: targetCvId,
+          offerId: offer.id,
+          promoCode: promoQuote?.valid ? promoQuote.code : undefined,
+          guestKey,
+          clientName: resolvedName,
+          clientContact: resolvedContact,
+          method: 'WhatsApp / Mobile Money',
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        order?: {
+          id: string;
+          appliedPriceAmount?: number;
+          promoCode?: string;
+        };
+        error?: string;
+      };
+      if (!resp.ok || !data.order?.id) {
+        setErrorMsg(data.error || 'Impossible d’enregistrer la commande pour le moment.');
+        return;
+      }
+
+      const appliedText = formatCurrencyAmount(
+        typeof data.order.appliedPriceAmount === 'number'
+          ? data.order.appliedPriceAmount
+          : effectivePrice,
+        commerce.primaryCurrency
+      );
+      const promoLine = data.order.promoCode ? `\nCode promo : ${data.order.promoCode}` : '';
+      const posteLine = targetPoste.trim() ? `\nPoste visé : ${targetPoste.trim()}` : '';
+      const msg = `Bonjour Elite CV, je souhaite commander « ${offer.title} ».\nNom : ${resolvedName}\nMontant à régler : ${appliedText}${promoLine}${posteLine}\nCommande : ${data.order.id}\nVoici ma preuve de paiement.`;
+      const waUrl = buildWhatsAppUrl(commerce.whatsappNumber, msg);
+
+      setCreatedOrder({
+        orderId: data.order.id,
+        whatsappUrl: waUrl,
+        appliedPriceText: appliedText,
+      });
+
+      const a = document.createElement('a');
+      a.href = waUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+    } catch {
+      setErrorMsg('Connexion au serveur impossible. Réessayez dans un instant.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/65 backdrop-blur-xs p-4">
+      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-white border border-slate-200/90 p-5 sm:p-6 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+          <div className="min-w-0">
+            <span className="inline-flex items-center gap-1 rounded-md bg-[#C9A24D]/15 border border-[#C9A24D]/40 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#8A661A]">
+              <MessageSquare className="w-3 h-3" />
+              Offre à la carte
+            </span>
+            <h2 className="mt-1.5 text-lg font-bold text-[#0F172A] font-display break-words">
+              {offer.title}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-xl text-[#64748B] hover:text-[#0F172A] hover:bg-[#F8FAFC] min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5 space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
+            <span className="text-xs font-semibold text-[#64748B]">Tarif de l’offre</span>
+            <div className="text-left sm:text-right font-mono-tabular">
+              {hasPromoDiscount && offerQuote && (
+                <span className="line-through text-xs text-[#94A3B8] mr-2">
+                  {formatCurrencyAmount(offerQuote.normalPriceAmount, commerce.primaryCurrency)}
+                </span>
+              )}
+              <span className="text-lg font-extrabold text-[#0F172A]">
+                {priceDisplay.primaryText}
+              </span>
+              {priceDisplay.secondaryText && (
+                <span className="block text-[11px] text-[#64748B]">
+                  {priceDisplay.secondaryText}
+                </span>
+              )}
+            </div>
+          </div>
+          {offer.description && (
+            <p className="text-xs text-[#334155] leading-relaxed">{offer.description}</p>
+          )}
+          {offer.features.length > 0 && (
+            <ul className="space-y-1.5 pt-1">
+              {offer.features.map((feat, idx) => (
+                <li key={idx} className="flex items-start gap-2 text-xs text-[#0F172A]">
+                  <Check className="w-3.5 h-3.5 text-[#9A7420] shrink-0 mt-0.5" />
+                  <span>{feat}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <PromoCodeInput
+          offer={offer}
+          commerce={commerce}
+          activePromoCode={activePromoCode}
+          promoQuote={promoQuote}
+          onQuoteChange={(c, q) => {
+            setCreatedOrder(null);
+            onPromoChange(c, q);
+          }}
+          user={user}
+        />
+
+        <form onSubmit={handleSubmitOrder} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                Votre nom complet
+              </label>
+              <input
+                type="text"
+                required
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                placeholder="Ex : Kouadio Jean"
+                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                Téléphone ou e-mail
+              </label>
+              <input
+                type="text"
+                required
+                value={clientContact}
+                onChange={(e) => setClientContact(e.target.value)}
+                placeholder="Ex : +229... ou e-mail"
+                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+              Poste ou offre d’emploi ciblée (facultatif)
+            </label>
+            <input
+              type="text"
+              value={targetPoste}
+              onChange={(e) => setTargetPoste(e.target.value)}
+              placeholder="Ex : Chargé de projet, Comptable..."
+              className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+            />
+          </div>
+
+          {user && savedCvs.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-[#0F172A] mb-1">
+                Associer à l’un de vos CV enregistrés (facultatif)
+              </label>
+              <select
+                value={selectedCvId}
+                onChange={(e) => setSelectedCvId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A]"
+              >
+                <option value="">Commande autonome (sans CV lié)</option>
+                {savedCvs.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title || c.cvData?.fullName || c.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 text-xs text-[#0F172A] whitespace-pre-line leading-relaxed">
+            {commerce.paymentMethodsText}
+          </div>
+
+          {errorMsg && (
+            <p className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5">
+              {errorMsg}
+            </p>
+          )}
+
+          {createdOrder && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 space-y-1.5">
+              <p className="font-semibold">
+                Commande {createdOrder.orderId} enregistrée ({createdOrder.appliedPriceText}).
+              </p>
+              <a
+                href={createdOrder.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-bold text-emerald-800 underline"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                Ouvrir WhatsApp pour envoyer la preuve
+              </a>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-sm disabled:opacity-60 min-h-[44px]"
+          >
+            {busy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <MessageCircle className="w-4 h-4" />
+            )}
+            Commander ({priceDisplay.primaryText}) et envoyer sur WhatsApp
+          </button>
+
+          {onOpenInterviewWorkspace && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenInterviewWorkspace();
+              }}
+              className="w-full rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC]"
+            >
+              Préparer déjà ma fiche dans Mon espace
+            </button>
+          )}
+        </form>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import {
   CV_FORMAT_PHOTO_NOTICE,
   normalizeCvFormat,
 } from '../lib/cvFormat';
+import { getDefaultCvFontSize } from '../lib/cvDensity';
 import type { CvData, CvFormat, CvLanguage, InternationalZone } from '../types/cv';
 
 interface CvFormatSelectorProps {
@@ -21,12 +22,19 @@ export const CvFormatSelector: React.FC<CvFormatSelectorProps> = ({
 
   const selectFormat = (nextFormat: CvFormat) => {
     onChange((prev) => {
+      const oldDefaultSize = getDefaultCvFontSize(prev);
+      const nextDefaultSize = getDefaultCvFontSize({ cvFormat: nextFormat });
+      const shouldUpdateDefaultFontSize =
+        prev.fontSize === undefined || prev.fontSize === oldDefaultSize;
+      const resolvedFontSize = shouldUpdateDefaultFontSize ? nextDefaultSize : prev.fontSize;
+
       if (nextFormat === 'fr_afrique') {
         return {
           ...prev,
           cvFormat: 'fr_afrique',
           cvLanguage: 'fr',
           pageFormat: 'a4',
+          fontSize: resolvedFontSize,
         };
       }
       if (nextFormat === 'canada') {
@@ -36,6 +44,7 @@ export const CvFormatSelector: React.FC<CvFormatSelectorProps> = ({
           cvFormat: 'canada',
           cvLanguage: lang,
           pageFormat: 'letter',
+          fontSize: resolvedFontSize,
         };
       }
       const zone: InternationalZone =
@@ -46,6 +55,7 @@ export const CvFormatSelector: React.FC<CvFormatSelectorProps> = ({
         cvLanguage: 'en',
         internationalZone: zone,
         pageFormat: zone === 'usa' ? 'letter' : 'a4',
+        fontSize: resolvedFontSize,
       };
     });
   };
@@ -213,6 +223,9 @@ export const CvFormatSelector: React.FC<CvFormatSelectorProps> = ({
           )}
           <p className="text-[10.5px] text-[#64748B] leading-snug">
             Conforme aux standards Canada / anglophones : aucune photo, aucune barre de niveau, ni âge, date de naissance, état civil ou nationalité. Vos données sont conservées si vous changez de format.
+            {meta.headingLanguage === 'fr' && meta.cvLanguage === 'en' && (
+              <> Les titres de section restent en français tant que la traduction anglaise n’est pas validée.</>
+            )}
           </p>
         </div>
       )}

@@ -76,7 +76,13 @@ import {
   generateInterviewPrepFromServer,
   persistInterviewSession,
 } from '../lib/interviewSessions';
-import { buildWhatsAppUrl, findOfferByIdOrAlias, formatCurrencyAmount } from '../lib/pricing';
+import {
+  buildWhatsAppUrl,
+  findOfferByIdOrAlias,
+  formatCurrencyAmount,
+  isCvAdaptationOffer,
+  isFullPackOffer,
+} from '../lib/pricing';
 import { isPrivateLinkInvalidOrExpired, parseTimestampMs } from '../lib/privateLinks';
 import {
   AdaptationLogEntry,
@@ -291,13 +297,15 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
           accentColor: cvDoc.accentColor,
           cvData: {
             ...cvDoc.cvData,
-            fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize),
+            fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize, cvDoc.cvData),
           },
           offerLabel: matchedOffer?.title || 'CV sur la plateforme',
           priceLabel: matchedOffer?.priceLabel || '',
           adaptationsRemaining:
             typeof cvDoc.adaptationsRemaining === 'number'
               ? cvDoc.adaptationsRemaining
+              : matchedOffer && (isFullPackOffer(matchedOffer) || isCvAdaptationOffer(matchedOffer))
+              ? 1
               : adaptationSettings.includedAdaptations,
           rechargesUsed: typeof cvDoc.rechargesUsed === 'number' ? cvDoc.rechargesUsed : 0,
           unlimitedAdaptations: Boolean(cvDoc.unlimitedAdaptations),
@@ -319,7 +327,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
         accentColor: link.accentColor,
         cvData: {
           ...link.cvData,
-          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
+          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize, link.cvData),
         },
         offerLabel: link.offerLabel || 'Lien privé personnalisé',
         priceLabel: link.priceLabel || '',
@@ -668,8 +676,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
       const slug = `${item.title || 'mon-cv'}${isEn ? '-EN' : ''}.pdf`;
       const fontSizeChanged =
         item.kind === 'privateLink' &&
-        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize) !==
-          normalizeCvFontSize(item.cvData.fontSize);
+        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize, item.raw.cvData) !==
+          normalizeCvFontSize(item.cvData.fontSize, item.cvData);
       if (
         !isEn &&
         item.kind === 'privateLink' &&
@@ -738,8 +746,8 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
       const slug = `${item.title || 'mon-cv'}${isEn ? '-EN' : ''}.docx`;
       const fontSizeChanged =
         item.kind === 'privateLink' &&
-        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize) !==
-          normalizeCvFontSize(item.cvData.fontSize);
+        normalizeCvFontSize(item.raw.fontSize ?? item.raw.cvData?.fontSize, item.raw.cvData) !==
+          normalizeCvFontSize(item.cvData.fontSize, item.cvData);
       if (
         !isEn &&
         item.kind === 'privateLink' &&
@@ -1235,7 +1243,7 @@ export const ClientSpaceView: React.FC<ClientSpaceViewProps> = ({
                             {formatCvFormatBadgeLabel(item.cvData)}
                           </span>
                           <span className="rounded-md bg-[#F8FAFC] border border-slate-200 px-2 py-0.5 font-medium font-mono-tabular">
-                            {normalizeCvFontSize(item.cvData.fontSize)} pt
+                            {normalizeCvFontSize(item.cvData.fontSize, item.cvData)} pt
                           </span>
                           {item.englishCvData && (
                             <span

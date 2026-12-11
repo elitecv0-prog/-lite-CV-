@@ -40,6 +40,7 @@ import {
   findOfferByIdOrAlias,
   formatCurrencyAmount,
   getDefaultCvOffer,
+  isCvAdaptationOffer,
   isEnglishCvOffer,
   isFullPackOffer,
   isPackWithCoverLetter,
@@ -185,6 +186,11 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   const [letterExporting, setLetterExporting] = useState<'pdf' | 'word' | null>(null);
   const [letterError, setLetterError] = useState('');
 
+  const [cvPageCount, setCvPageCount] = useState<number>(1);
+  const [autoFitBusy, setAutoFitBusy] = useState<boolean>(false);
+  const [autoFitNotice, setAutoFitNotice] = useState<string>('');
+  const autoFitQueueRef = useRef<CvFontSize[] | null>(null);
+
   const cvRef = useRef<HTMLDivElement | null>(null);
   const letterRef = useRef<HTMLDivElement | null>(null);
   const paymentBoxRef = useRef<HTMLDivElement | null>(null);
@@ -230,7 +236,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
               const incomingCv = data.cvData || EMPTY_CV_DATA;
               setDraftCv({
                 ...incomingCv,
-                fontSize: normalizeCvFontSize(data.fontSize ?? incomingCv.fontSize),
+                fontSize: normalizeCvFontSize(data.fontSize ?? incomingCv.fontSize, incomingCv),
               });
               setDraftTitle(data.title || '');
               setDraftTemplateId(data.templateId || templates[0]?.id || 'tpl-01');
@@ -391,7 +397,9 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     ? draftCv
     : {
         ...linkDoc.cvData,
-        fontSize: previewFontSize ?? normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize),
+        fontSize:
+          previewFontSize ??
+          normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize, linkDoc.cvData),
       };
   const isViewingEnglish = displayLang === 'en' && Boolean(englishCvDraft);
   const renderedCv = isViewingEnglish && englishCvDraft ? englishCvDraft : displayedCv;
@@ -408,6 +416,74 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
   const updateDraftCv = (updater: (prev: CvData) => CvData) => {
     setDraftCv((prev) => updater(prev));
     setHasUnsavedEdits(true);
+  };
+
+  const applyActiveFontSize = (nextSize: CvFontSize, clearNotice = true) => {
+    if (clearNotice) {
+      autoFitQueueRef.current = null;
+      setAutoFitBusy(false);
+      setAutoFitNotice('');
+    }
+    if (isViewingEnglish && englishCvDraft) {
+      setEnglishCvDraft((prev) => (prev ? { ...prev, fontSize: nextSize } : prev));
+      if (isUnlocked) {
+        setHasUnsavedEdits(true);
+      }
+      return;
+    }
+    if (!isUnlocked) {
+      setPreviewFontSize(nextSize);
+    } else {
+      updateDraftCv((prev) => ({ ...prev, fontSize: nextSize }));
+    }
+  };
+
+  const handleAutoFitTwoPages = () => {
+    const current = normalizeCvFontSize(renderedCv.fontSize, renderedCv);
+    const candidates: CvFontSize[] = ([14, 13, 12, 11, 10] as CvFontSize[]).filter(
+      (s) => s < current
+    );
+    if (current <= 10 || candidates.length === 0) {
+      setAutoFitNotice(
+        `Taille déjà au minimum (10 pt) : ce CV dense tient sur ${cvPageCount} pages.`
+      );
+      return;
+    }
+    setAutoFitNotice('');
+    setAutoFitBusy(true);
+    autoFitQueueRef.current = candidates.slice(1);
+    applyActiveFontSize(candidates[0], false);
+  };
+
+  const handleCvLayoutSettled = ({
+    fontSize: settledSize,
+    pageCount,
+  }: {
+    fontSize: CvFontSize;
+    pageCount: number;
+    completenessVerified: boolean;
+  }) => {
+    setCvPageCount(pageCount);
+    const queue = autoFitQueueRef.current;
+    if (queue === null) return;
+    if (pageCount <= 2) {
+      autoFitQueueRef.current = null;
+      setAutoFitBusy(false);
+      setAutoFitNotice(
+        `Ajusté automatiquement à ${settledSize} pt (${pageCount} page${pageCount > 1 ? 's' : ''}).`
+      );
+      return;
+    }
+    if (queue.length > 0) {
+      const next = queue.shift()!;
+      applyActiveFontSize(next, false);
+      return;
+    }
+    autoFitQueueRef.current = null;
+    setAutoFitBusy(false);
+    setAutoFitNotice(
+      `Taille réglée au minimum (10 pt). Ce CV complet tient sur ${pageCount} pages.`
+    );
   };
 
   const persistUnlockedChanges = async (
@@ -429,7 +505,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
         title: (nextTitle || linkDoc.title || `CV — ${linkDoc.clientName}`).trim(),
         templateId: nextTemplateId,
         accentColor: nextAccentColor,
-        fontSize: normalizeCvFontSize(cleanCv.fontSize),
+        fontSize: normalizeCvFontSize(cleanCv.fontSize, cleanCv),
         cvData: cleanCv,
         ...(effectiveEnglish ? { englishCvData: sanitizeCvForFirestore(effectiveEnglish) } : {}),
         activeDisplayLang: effectiveLang === 'en' && effectiveEnglish ? 'en' : 'fr',
@@ -576,8 +652,8 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
 
   // Unlimited free re-downloads reflecting latest edits once unlocked
   const fontSizeChanged =
-    normalizeCvFontSize(displayedCv.fontSize) !==
-    normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize);
+    normalizeCvFontSize(displayedCv.fontSize, displayedCv) !==
+    normalizeCvFontSize(linkDoc.fontSize ?? linkDoc.cvData?.fontSize, linkDoc.cvData);
   const shouldUseLiveExport =
     isViewingEnglish || Boolean(linkDoc.clientEditedAt) || hasUnsavedEdits || fontSizeChanged;
   const exportVariant: 'primary' | 'english' = isViewingEnglish ? 'english' : 'primary';
@@ -689,6 +765,10 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
       : normalizedOfferLabel.includes('pack')
       ? nonArchivedOffers.find((o) => isPackWithCoverLetter(o) && !isFullPackOffer(o)) ||
         nonArchivedOffers.find((o) => isPackWithCoverLetter(o))
+      : normalizedOfferLabel.includes('cv') &&
+        normalizedOfferLabel.includes('adaptation') &&
+        !normalizedOfferLabel.includes('lettre')
+      ? nonArchivedOffers.find((o) => isCvAdaptationOffer(o))
       : getDefaultCvOffer(nonArchivedOffers)) ||
     nonArchivedOffers[0];
   const matchedOffer =
@@ -894,6 +974,8 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
     adaptationsRemaining:
       typeof linkDoc.adaptationsRemaining === 'number'
         ? linkDoc.adaptationsRemaining
+        : matchedOffer && (isFullPackOffer(matchedOffer) || isCvAdaptationOffer(matchedOffer))
+        ? 1
         : adaptationSettings.includedAdaptations,
     rechargesUsed: typeof linkDoc.rechargesUsed === 'number' ? linkDoc.rechargesUsed : 0,
     unlimitedAdaptations: Boolean(linkDoc.unlimitedAdaptations),
@@ -1088,8 +1170,13 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                   </div>
                 </div>
                 <FontSizeSelector
-                  value={displayedCv.fontSize}
-                  onChange={(size) => setPreviewFontSize(size)}
+                  value={renderedCv.fontSize}
+                  cvFormat={renderedCv.cvFormat}
+                  pageCount={cvPageCount}
+                  onAutoFitTwoPages={handleAutoFitTwoPages}
+                  autoFitBusy={autoFitBusy}
+                  autoFitNotice={autoFitNotice}
+                  onChange={(size) => applyActiveFontSize(size, true)}
                 />
 
                 <div className="rounded-xl border border-[#C9A24D]/45 bg-[#FFFDF7] p-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -1151,13 +1238,13 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                 </div>
 
                 {(linkDoc.offerLabel || effectivePriceLabel) && (
-                  <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#64748B]">
+                  <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3 text-xs">
+                    <span className="font-medium text-[#64748B] break-words">
                       {matchedOffer?.id === englishCvOffer?.id
                         ? matchedOffer.title
                         : linkDoc.offerLabel || matchedOffer?.title || 'Offre convenue'}
                     </span>
-                    <div className="text-right font-mono-tabular">
+                    <div className="text-left sm:text-right font-mono-tabular sm:shrink-0">
                       {hasPromoDiscount && linkDoc.priceLabel && (
                         <span className="line-through text-[#64748B] mr-2">
                           {linkDoc.priceLabel}
@@ -1537,8 +1624,13 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     />
 
                     <FontSizeSelector
-                      value={draftCv.fontSize}
-                      onChange={(size) => updateDraftCv((prev) => ({ ...prev, fontSize: size }))}
+                      value={renderedCv.fontSize}
+                      cvFormat={renderedCv.cvFormat}
+                      pageCount={cvPageCount}
+                      onAutoFitTwoPages={handleAutoFitTwoPages}
+                      autoFitBusy={autoFitBusy}
+                      autoFitNotice={autoFitNotice}
+                      onChange={(size) => applyActiveFontSize(size, true)}
                     />
 
                     {/* Document Title + Quick Crop Photo Action */}
@@ -1715,8 +1807,30 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
                     </div>
 
                     <FontSizeSelector
-                      value={draftCv.fontSize}
+                      value={renderedCv.fontSize}
+                      cvFormat={renderedCv.cvFormat}
+                      pageCount={cvPageCount}
+                      onAutoFitTwoPages={handleAutoFitTwoPages}
+                      autoFitBusy={autoFitBusy}
+                      autoFitNotice={autoFitNotice}
                       onChange={(size) => {
+                        if (isViewingEnglish && englishCvDraft) {
+                          applyActiveFontSize(size, true);
+                          const nextEn = { ...englishCvDraft, fontSize: size };
+                          void persistUnlockedChanges(
+                            draftCv,
+                            draftTitle,
+                            draftTemplateId,
+                            draftAccentColor,
+                            draftCoverLetter,
+                            nextEn,
+                            displayLang
+                          );
+                          return;
+                        }
+                        autoFitQueueRef.current = null;
+                        setAutoFitBusy(false);
+                        setAutoFitNotice('');
                         const nextCv = { ...draftCv, fontSize: size };
                         setDraftCv(nextCv);
                         void persistUnlockedChanges(
@@ -1821,7 +1935,7 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
             <p className="text-xs font-semibold text-[#64748B]">
               Modèle : <span className="text-[#0F172A]">{activeTemplate.name}</span> · Texte{' '}
               <span className="text-[#0F172A] font-mono-tabular">
-                {normalizeCvFontSize(renderedCv.fontSize)} pt
+                {normalizeCvFontSize(renderedCv.fontSize, renderedCv)} pt
               </span>
               {' · '}
               <span className="text-[#0F172A]">
@@ -1880,6 +1994,8 @@ export const PrivateLinkView: React.FC<PrivateLinkViewProps> = ({
             hasPhoto={activeTemplate.hasPhoto || Boolean(renderedCv.photoDataUrl)}
             showWatermark={!effectiveUnlocked}
             cvRef={cvRef}
+            onPageCountChange={setCvPageCount}
+            onLayoutSettled={handleCvLayoutSettled}
           />
         </div>
       </div>

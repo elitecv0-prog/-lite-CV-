@@ -8,6 +8,10 @@ import {
   formatLanguageEntry,
 } from '../lib/languageUtils';
 import { normalizeCvFontSize } from '../lib/cvDensity';
+import {
+  deduplicateEducationAndCertifications,
+  stripImportedBulletPrefix,
+} from '../lib/cvContentRules';
 import { CvFormatSelector } from './CvFormatSelector';
 import { CvData } from '../types/cv';
 
@@ -20,7 +24,7 @@ const MissingBadge: React.FC<{ label?: string }> = ({ label = 'Non trouvé, à c
 function splitCommaOrLineList(raw: string): string[] {
   return raw
     .split(/[\n,]/)
-    .map((s) => s.trim())
+    .map((s) => stripImportedBulletPrefix(s))
     .filter(Boolean);
 }
 
@@ -66,7 +70,7 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
         company: e.company.trim(),
         period: e.period.trim(),
         location: e.location.trim(),
-        highlights: (e.highlights || []).map((h) => h.trim()).filter(Boolean),
+        highlights: (e.highlights || []).map((h) => stripImportedBulletPrefix(h)).filter(Boolean),
       }))
       .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0);
 
@@ -88,30 +92,33 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
       }))
       .filter((p) => p.title || p.role || p.period || p.description);
 
-    const validatedCv: CvData = {
-      fullName: cv.fullName.trim(),
-      headline: cv.headline.trim(),
-      email: cv.email.trim(),
-      phone: cv.phone.trim(),
-      location: cv.location.trim(),
-      website: cv.website.trim(),
-      fontFamily: cv.fontFamily || 'sans',
-      fontSize: normalizeCvFontSize(cv.fontSize),
-      ...(cv.cvFormat ? { cvFormat: cv.cvFormat } : {}),
-      ...(cv.cvLanguage ? { cvLanguage: cv.cvLanguage } : {}),
-      ...(cv.internationalZone ? { internationalZone: cv.internationalZone } : {}),
-      ...(cv.pageFormat ? { pageFormat: cv.pageFormat } : {}),
-      summary: cv.summary.trim(),
-      experiences: cleanExperiences,
-      education: cleanEducation,
-      skills: cleanSkills,
-      ...(preservedSkillLevels.length > 0 ? { skillLevels: preservedSkillLevels } : {}),
-      qualities: (cv.qualities || []).map((q) => q.trim()).filter(Boolean),
-      languages: cleanLanguages,
-      certifications: cleanCerts,
-      projects: cleanProjects,
-      interests: cleanInterests,
-    };
+    const validatedCv: CvData = deduplicateEducationAndCertifications(
+      {
+        fullName: cv.fullName.trim(),
+        headline: cv.headline.trim(),
+        email: cv.email.trim(),
+        phone: cv.phone.trim(),
+        location: cv.location.trim(),
+        website: cv.website.trim(),
+        fontFamily: cv.fontFamily || 'sans',
+        fontSize: normalizeCvFontSize(cv.fontSize, cv),
+        ...(cv.cvFormat ? { cvFormat: cv.cvFormat } : {}),
+        ...(cv.cvLanguage ? { cvLanguage: cv.cvLanguage } : {}),
+        ...(cv.internationalZone ? { internationalZone: cv.internationalZone } : {}),
+        ...(cv.pageFormat ? { pageFormat: cv.pageFormat } : {}),
+        summary: cv.summary.trim(),
+        experiences: cleanExperiences,
+        education: cleanEducation,
+        skills: cleanSkills,
+        ...(preservedSkillLevels.length > 0 ? { skillLevels: preservedSkillLevels } : {}),
+        qualities: (cv.qualities || []).map((q) => q.trim()).filter(Boolean),
+        languages: cleanLanguages,
+        certifications: cleanCerts,
+        projects: cleanProjects,
+        interests: cleanInterests,
+      },
+      { classifyShortCourses: true }
+    );
 
     onConfirm(validatedCv);
   };

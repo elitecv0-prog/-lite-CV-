@@ -12,11 +12,17 @@ import { Packer } from 'docx';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { APP_VERSION } from './src/lib/appVersion.ts';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './src/lib/docxLayoutBuilder.ts';
+import {
+  deduplicateEducationAndCertifications,
+  stripImportedBulletPrefix,
+} from './src/lib/cvContentRules.ts';
+import { normalizeCvFontSize } from './src/lib/cvDensity.ts';
 import { DEFAULT_OFFERS } from './src/data/templates.ts';
 import {
   findOfferByIdOrAlias,
   getEquivalentOfferIds,
   mergeMissingDefaultOffers,
+  sanitizeOfferRecord,
 } from './src/lib/pricing.ts';
 import type { CurrencyCode, CvData, OfferItem } from './src/types/cv.ts';
 
@@ -626,15 +632,44 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
       // Ignore meta read error
     }
 
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    const listUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
       cfg.projectId
     )}/databases/${encodeURIComponent(cfg.databaseId)}/documents/offers?pageSize=100`;
-    const resp = await fetch(url);
-    if (!resp.ok) return mergeMissingDefaultOffers([], DEFAULT_OFFERS, deletedDefaultIds);
-    const json = (await resp.json()) as {
-      documents?: { name: string; fields?: Record<string, unknown> }[];
-    };
-    const docs = Array.isArray(json.documents) ? json.documents : [];
+    let docs: { name: string; fields?: Record<string, unknown> }[] = [];
+
+    const resp = await fetch(listUrl);
+    if (resp.ok) {
+      const json = (await resp.json()) as {
+        documents?: { name: string; fields?: Record<string, unknown> }[];
+      };
+      docs = Array.isArray(json.documents) ? json.documents : [];
+    } else {
+      const queryUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        cfg.projectId
+      )}/databases/${encodeURIComponent(cfg.databaseId)}/documents:runQuery`;
+      const queryResp = await fetch(queryUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'offers' }],
+            limit: 100,
+          },
+        }),
+      });
+      if (!queryResp.ok) {
+        return mergeMissingDefaultOffers([], DEFAULT_OFFERS, deletedDefaultIds).map((o) =>
+          sanitizeOfferRecord(o)
+        );
+      }
+      const rows = (await queryResp.json()) as {
+        document?: { name: string; fields?: Record<string, unknown> };
+      }[];
+      docs = rows
+        .map((r) => r.document)
+        .filter((d): d is { name: string; fields?: Record<string, unknown> } => Boolean(d?.name));
+    }
+
     const list: OfferItem[] = docs
       .map((d) => {
         const id = d.name.split('/').pop() || '';
@@ -642,7 +677,7 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
         for (const [k, v] of Object.entries(d.fields || {})) {
           decoded[k] = decodeFirestoreValue(v);
         }
-        return {
+        return sanitizeOfferRecord({
           id,
           title: String(decoded.title || ''),
           description: String(decoded.description || ''),
@@ -673,13 +708,15 @@ async function fetchAuthoritativeOffers(): Promise<OfferItem[]> {
               : undefined,
           offerKind: decoded.offerKind as OfferItem['offerKind'],
           sortOrder: typeof decoded.sortOrder === 'number' ? decoded.sortOrder : 0,
-        };
+        });
       })
       .filter((o) => o.id && o.title);
 
-    return mergeMissingDefaultOffers(list, DEFAULT_OFFERS, deletedDefaultIds);
+    return mergeMissingDefaultOffers(list, DEFAULT_OFFERS, deletedDefaultIds).map((o) =>
+      sanitizeOfferRecord(o)
+    );
   } catch {
-    return DEFAULT_OFFERS;
+    return DEFAULT_OFFERS.map((o) => sanitizeOfferRecord(o));
   }
 }
 
@@ -1135,7 +1172,9 @@ function cleanNullableString(val: unknown): string {
 
 function cleanStringArray(arr: unknown): string[] {
   if (!Array.isArray(arr)) return [];
-  return arr.map((item) => cleanNullableString(item)).filter(Boolean);
+  return arr
+    .map((item) => stripImportedBulletPrefix(cleanNullableString(item)))
+    .filter(Boolean);
 }
 
 function sanitizeExtractedCvPayload(raw: Partial<CvData> | undefined): CvData {
@@ -1150,52 +1189,55 @@ function sanitizeExtractedCvPayload(raw: Partial<CvData> | undefined): CvData {
         .filter((s) => s.name && s.level > 0 && s.level <= 100)
     : [];
 
-  return {
-    fullName: cleanNullableString(src.fullName),
-    headline: cleanNullableString(src.headline),
-    email: cleanNullableString(src.email),
-    phone: cleanNullableString(src.phone),
-    location: cleanNullableString(src.location),
-    website: cleanNullableString(src.website),
-    summary: cleanNullableString(src.summary),
-    experiences: Array.isArray(src.experiences)
-      ? src.experiences
-          .map((e) => ({
-            role: cleanNullableString(e?.role),
-            company: cleanNullableString(e?.company),
-            period: cleanNullableString(e?.period),
-            location: cleanNullableString(e?.location),
-            highlights: cleanStringArray(e?.highlights),
-          }))
-          .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
-      : [],
-    education: Array.isArray(src.education)
-      ? src.education
-          .map((ed) => ({
-            degree: cleanNullableString(ed?.degree),
-            school: cleanNullableString(ed?.school),
-            period: cleanNullableString(ed?.period),
-            details: cleanNullableString(ed?.details),
-          }))
-          .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
-      : [],
-    skills,
-    ...(rawSkillLevels.length > 0 ? { skillLevels: rawSkillLevels } : {}),
-    qualities: cleanStringArray(src.qualities),
-    languages: cleanStringArray(src.languages),
-    certifications: cleanStringArray(src.certifications),
-    projects: Array.isArray(src.projects)
-      ? src.projects
-          .map((p) => ({
-            title: cleanNullableString(p?.title),
-            role: cleanNullableString(p?.role),
-            period: cleanNullableString(p?.period),
-            description: cleanNullableString(p?.description),
-          }))
-          .filter((p) => p.title || p.role || p.period || p.description)
-      : [],
-    interests: cleanStringArray(src.interests),
-  };
+  return deduplicateEducationAndCertifications(
+    {
+      fullName: cleanNullableString(src.fullName),
+      headline: cleanNullableString(src.headline),
+      email: cleanNullableString(src.email),
+      phone: cleanNullableString(src.phone),
+      location: cleanNullableString(src.location),
+      website: cleanNullableString(src.website),
+      summary: cleanNullableString(src.summary),
+      experiences: Array.isArray(src.experiences)
+        ? src.experiences
+            .map((e) => ({
+              role: cleanNullableString(e?.role),
+              company: cleanNullableString(e?.company),
+              period: cleanNullableString(e?.period),
+              location: cleanNullableString(e?.location),
+              highlights: cleanStringArray(e?.highlights),
+            }))
+            .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
+        : [],
+      education: Array.isArray(src.education)
+        ? src.education
+            .map((ed) => ({
+              degree: cleanNullableString(ed?.degree),
+              school: cleanNullableString(ed?.school),
+              period: cleanNullableString(ed?.period),
+              details: cleanNullableString(ed?.details),
+            }))
+            .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
+        : [],
+      skills,
+      ...(rawSkillLevels.length > 0 ? { skillLevels: rawSkillLevels } : {}),
+      qualities: cleanStringArray(src.qualities),
+      languages: cleanStringArray(src.languages),
+      certifications: cleanStringArray(src.certifications),
+      projects: Array.isArray(src.projects)
+        ? src.projects
+            .map((p) => ({
+              title: cleanNullableString(p?.title),
+              role: cleanNullableString(p?.role),
+              period: cleanNullableString(p?.period),
+              description: cleanNullableString(p?.description),
+            }))
+            .filter((p) => p.title || p.role || p.period || p.description)
+        : [],
+      interests: cleanStringArray(src.interests),
+    },
+    { classifyShortCourses: true }
+  );
 }
 
 function hasAnyExtractedCvContent(cv: CvData): boolean {
@@ -1355,11 +1397,15 @@ async function startServer() {
         'INTERDICTIONS STRICTES :',
         '- N’invente JAMAIS aucune information, date, entreprise, école, diplôme, ville, poste, réalisation, chiffre, compétence, qualité, certification ou langue.',
         '- Ne reformule pas pour ajouter des faits ou des résultats qui ne figurent pas dans le document.',
+        '- Transcription caractère par caractère : ne supprime ou n’altère JAMAIS la première lettre ni le premier mot d’une ligne ou d’une puce. Une lettre comme « I », « l », « o » ou « v » ne doit JAMAIS être considérée comme une puce : retire uniquement les vrais symboles de puce (•, -, –, —, *, ·, ▪, ➢, ✓) et les numéros du type « 1. » ou « 1) ». Exemple obligatoire : « Identifier, évaluer et prévenir les risques » doit rester exactement « Identifier, évaluer et prévenir les risques », JAMAIS « dentifier… ».',
+        '- Nom complet (« fullName ») : recopie exactement le nom complet avec tous ses espaces d’origine entre prénom(s) et nom(s).',
         '- N’estime jamais rien : si une date, une entreprise, un lieu, un intitulé ou un niveau manque dans le document, laisse le champ null.',
         '- Ne génère JAMAIS un résumé (« summary ») à partir des expériences si aucune rubrique profil/résumé n’est écrite dans le CV : laisse summary = null.',
         '- N’utilise JAMAIS de valeurs bouche-trou (« Non précisé », « N/A », « Candidat », « À compléter », « Inconnu ») : retourne null.',
         '- Langues : recopie uniquement ce qui est écrit dans le document. Si aucun niveau n’est écrit (ex : « Français, Anglais »), retourne [« Français », « Anglais »] SANS ajouter de niveau (ni A1..C2, ni Courant). N’inclus un niveau que s’il figure explicitement dans le document.',
         '- Compétences : mets la liste exacte des compétences écrites dans « skills ». Laisse « skillLevels » vide ([]), SAUF si le document affiche explicitement un pourcentage ou une note chiffrée (ex : « Excel 85% »).',
+        '- Éducation vs Certifications (ZÉRO DOUBLON) : les diplômes scolaires et universitaires (Bac, BTS, DUT, Licence, Master, MBA, Doctorat, diplôme d’ingénieur…) vont dans « education » ; les formations courtes, ateliers, séminaires, bootcamps, habilitations et attestations/certificats vont dans « certifications ». Un élément figurant dans « certifications » ne doit JAMAIS être répété dans « education ».',
+        '- Nombres inchangés : ne modifie JAMAIS les nombres ni leur formatage (écris par exemple « 5 ans » et jamais « 05 ans »).',
         '- CV longs (plusieurs pages) : lis intégralement toutes les pages et extrais toutes les expériences, formations, compétences, langues, certifications et projets sans résumer ni omettre.',
         '- Texte illisible ou vide : si le document est flou, vide, corrompu, protégé ou ne contient pas de texte lisible d’un CV, mets readable = false, explique clairement la raison en français dans unreadableReason, et laisse cvData vide (null / []).',
         'Réponds uniquement en JSON strict selon le schéma.',
@@ -1562,7 +1608,7 @@ async function startServer() {
           },
           config: {
             systemInstruction:
-              'Tu es un expert en conversion fidèle PDF vers Word. Recopie exactement ce qui est écrit dans le document sans rien résumer ni inventer. Si une information est absente, retourne null.',
+              'Tu es un expert en conversion fidèle PDF vers Word. Recopie exactement ce qui est écrit dans le document sans rien résumer ni inventer, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts (ex : « 5 ans »). Si une information est absente, retourne null.',
             responseMimeType: 'application/json',
             responseSchema: pdfLayoutExtractionSchema,
             seed: 0,
@@ -1612,7 +1658,7 @@ async function startServer() {
           contents: `Voici le contenu texte intégral extrait du CV Word (${fileName || 'cv.docx'}):\n\n${extractedText.slice(0, 120000)}`,
           config: {
             systemInstruction:
-              "Tu es un extracteur strict de CV. Recopie uniquement ce qui est écrit dans le document sans rien inventer ni ajouter. Si une information est absente, retourne null.",
+              'Tu es un extracteur strict de CV. Recopie uniquement ce qui est écrit dans le document sans rien inventer ni ajouter, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts (ex : « 5 ans »). Si une information est absente, retourne null.',
             responseMimeType: 'application/json',
             responseSchema: cvDataSchema,
             seed: 0,
@@ -1962,6 +2008,7 @@ async function startServer() {
             '- Pour « proposedSummary » : reformule le résumé existant pour mettre en avant les atouts réels en lien avec l’offre (s’il n’y a pas de résumé mais des expériences réelles, tu peux synthétiser uniquement ces expériences réelles).',
             '- Pour « proposedSkills » : réorganise d’abord les compétences existantes par ordre de pertinence pour l’offre, et n’ajoute un mot-clé de l’offre (« addedKeywords ») QUE s’il est clairement prouvé par les expériences, diplômes ou projets réels du candidat (ex : reformuler un terme équivalent utilisé dans ses missions).',
             '- Pour « proposedExperiences » : pour les expériences existantes (index 0..N-1) où c’est pertinent, propose une reformulation des réalisations (« afterHighlights ») mettant en valeur les mots-clés de l’offre à partir des faits réels de cette expérience. Garde exactement les mêmes faits.',
+            '- Ne modifie jamais les nombres ni leur formatage (écris « 5 ans » et jamais « 05 ans ») et ne répète jamais une certification dans les formations.',
             '- Mets dans « missingKeywords » les exigences de l’offre absentes du parcours du candidat (pour l’informer sans jamais les rajouter de force dans le CV).',
             '- Rédige « coverLetter » dans la langue de l’offre (français par défaut), ancrée exclusivement dans le vrai parcours du candidat.',
             'Réponds uniquement en JSON strict.',
@@ -2323,10 +2370,10 @@ async function startServer() {
       const resolvedContext = context || targetRole || '';
 
       const systemInstruction = isEnglishTarget
-        ? 'You are an expert North American and international English resume writer. Rewrite and polish the provided resume text so it is concise, ATS-friendly, impact-driven, and starts experience bullet points with strong action verbs while keeping every user-provided metric intact. NEVER invent experiences, metrics, diplomas, or companies. Preserve the exact input format (line-separated bullets or comma-separated list). Return JSON with improvedText.'
+        ? 'You are an expert North American and international English resume writer. Rewrite and polish the provided resume text so it is concise, ATS-friendly, impact-driven, and starts experience bullet points with strong action verbs while keeping every user-provided metric and number intact (never pad numbers with leading zeros, e.g. write "5 years" never "05 years"). NEVER invent experiences, metrics, diplomas, or companies. Preserve the exact input format (line-separated bullets or comma-separated list). Return JSON with improvedText.'
         : isCanadaFr
-        ? "Tu es un rédacteur expert de CV professionnels pour le Canada francophone. Reformule et améliore le texte fourni pour qu'il soit clair, compatible ATS, orienté résultats et qu'il commence les points d'expérience par des verbes d'action précis, sans inventer de fausses données ni de chiffres. Garde exactement le même format (liste par sauts de ligne ou par virgules). Réponds uniquement en JSON."
-        : "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.";
+        ? "Tu es un rédacteur expert de CV professionnels pour le Canada francophone. Reformule et améliore le texte fourni pour qu'il soit clair, compatible ATS, orienté résultats et qu'il commence les points d'expérience par des verbes d'action précis, sans inventer de fausses données ni de chiffres. Ne modifie jamais les nombres (écris « 5 ans » et jamais « 05 ans »). Garde exactement le même format (liste par sauts de ligne ou par virgules). Réponds uniquement en JSON."
+        : "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Ne modifie jamais les nombres (écris « 5 ans » et jamais « 05 ans »). Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.";
 
       const ai = getAiClient();
       const result = await runAiJsonWithRetryAndFallback<{ improvedText?: string }>({
@@ -2411,6 +2458,8 @@ async function startServer() {
           '- Translate ONLY the information present in the source CV into natural, idiomatic professional English.',
           '- NEVER invent any experience, job title, company, diploma, certification, number, percentage, or metric that is not in the source CV.',
           '- Keep company names, school names, and proper nouns intact.',
+          '- NEVER alter or zero-pad numbers (e.g. write "5 years", never "05 years").',
+          '- Keep school/university degrees in "education" and short trainings/certificates/attestations in "certifications", NEVER repeating any certification item inside "education".',
           "- For local francophone diplomas (e.g. BTS, Licence, Master, BAC), keep the original degree title and add a brief parenthetical English equivalent if clear (e.g., \"Licence en Gestion (Bachelor's degree equivalent)\").",
           '- Format all period strings cleanly in English (e.g., "Jan 2022 – Present", "2019 – 2021").',
           '- Rewrite experience highlight bullets so each begins with a strong English action verb while keeping 100% of the candidate’s real facts and metrics.',
@@ -2489,51 +2538,58 @@ async function startServer() {
         logTag: '[translate-cv]',
       });
 
-      const translatedCv: CvData = {
-        fullName: cleanNullableString(rawTranslated.fullName) || sourcePayload.fullName,
-        headline: cleanNullableString(rawTranslated.headline) || sourcePayload.headline,
-        email: sourcePayload.email || cleanNullableString(rawTranslated.email),
-        phone: sourcePayload.phone || cleanNullableString(rawTranslated.phone),
-        location: cleanNullableString(rawTranslated.location) || sourcePayload.location,
-        website: sourcePayload.website || cleanNullableString(rawTranslated.website),
-        fontFamily: cvData.fontFamily || 'sans',
-        fontSize: cvData.fontSize || 12,
-        cvFormat: resolvedFormat,
-        cvLanguage: 'en',
-        ...(resolvedZone ? { internationalZone: resolvedZone } : {}),
-        pageFormat: resolvedPageFormat,
-        summary: cleanNullableString(rawTranslated.summary),
-        experiences: Array.isArray(rawTranslated.experiences)
-          ? rawTranslated.experiences.map((e) => ({
-              role: cleanNullableString(e?.role),
-              company: cleanNullableString(e?.company),
-              period: cleanNullableString(e?.period),
-              location: cleanNullableString(e?.location),
-              highlights: cleanStringArray(e?.highlights),
-            }))
-          : [],
-        education: Array.isArray(rawTranslated.education)
-          ? rawTranslated.education.map((ed) => ({
-              degree: cleanNullableString(ed?.degree),
-              school: cleanNullableString(ed?.school),
-              period: cleanNullableString(ed?.period),
-              details: cleanNullableString(ed?.details),
-            }))
-          : [],
-        skills: cleanStringArray(rawTranslated.skills),
-        qualities: cleanStringArray(rawTranslated.qualities),
-        languages: cleanStringArray(rawTranslated.languages),
-        certifications: cleanStringArray(rawTranslated.certifications),
-        projects: Array.isArray(rawTranslated.projects)
-          ? rawTranslated.projects.map((p) => ({
-              title: cleanNullableString(p?.title),
-              role: cleanNullableString(p?.role),
-              period: cleanNullableString(p?.period),
-              description: cleanNullableString(p?.description),
-            }))
-          : [],
-        interests: cleanStringArray(rawTranslated.interests),
-      };
+      const translatedCv: CvData = deduplicateEducationAndCertifications(
+        {
+          fullName: cleanNullableString(rawTranslated.fullName) || sourcePayload.fullName,
+          headline: cleanNullableString(rawTranslated.headline) || sourcePayload.headline,
+          email: sourcePayload.email || cleanNullableString(rawTranslated.email),
+          phone: sourcePayload.phone || cleanNullableString(rawTranslated.phone),
+          location: cleanNullableString(rawTranslated.location) || sourcePayload.location,
+          website: sourcePayload.website || cleanNullableString(rawTranslated.website),
+          fontFamily: cvData.fontFamily || 'sans',
+          fontSize: normalizeCvFontSize(
+            cvData.fontSize && cvData.fontSize !== 12 ? cvData.fontSize : 11,
+            { cvFormat: resolvedFormat }
+          ),
+          cvFormat: resolvedFormat,
+          cvLanguage: 'en',
+          englishTranslationValidated: true,
+          ...(resolvedZone ? { internationalZone: resolvedZone } : {}),
+          pageFormat: resolvedPageFormat,
+          summary: cleanNullableString(rawTranslated.summary),
+          experiences: Array.isArray(rawTranslated.experiences)
+            ? rawTranslated.experiences.map((e) => ({
+                role: cleanNullableString(e?.role),
+                company: cleanNullableString(e?.company),
+                period: cleanNullableString(e?.period),
+                location: cleanNullableString(e?.location),
+                highlights: cleanStringArray(e?.highlights),
+              }))
+            : [],
+          education: Array.isArray(rawTranslated.education)
+            ? rawTranslated.education.map((ed) => ({
+                degree: cleanNullableString(ed?.degree),
+                school: cleanNullableString(ed?.school),
+                period: cleanNullableString(ed?.period),
+                details: cleanNullableString(ed?.details),
+              }))
+            : [],
+          skills: cleanStringArray(rawTranslated.skills),
+          qualities: cleanStringArray(rawTranslated.qualities),
+          languages: cleanStringArray(rawTranslated.languages),
+          certifications: cleanStringArray(rawTranslated.certifications),
+          projects: Array.isArray(rawTranslated.projects)
+            ? rawTranslated.projects.map((p) => ({
+                title: cleanNullableString(p?.title),
+                role: cleanNullableString(p?.role),
+                period: cleanNullableString(p?.period),
+                description: cleanNullableString(p?.description),
+              }))
+            : [],
+          interests: cleanStringArray(rawTranslated.interests),
+        },
+        { classifyShortCourses: true }
+      );
 
       res.json({ translatedCv });
     } catch (error) {

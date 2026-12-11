@@ -26,6 +26,7 @@ import {
 import { User } from 'firebase/auth';
 import { ACCENT_PALETTE, DEFAULT_INTERVIEW_SETTINGS } from '../data/templates';
 import { layoutToDocxMeta, normalizeCvFontSize } from '../lib/cvDensity';
+import { stripImportedBulletPrefix } from '../lib/cvContentRules';
 import {
   CV_FORMAT_PHOTO_NOTICE,
   getTemplateCanadaStatus,
@@ -57,15 +58,17 @@ import {
 } from '../lib/exportCoverLetter';
 import {
   buildWhatsAppUrl,
-  computePackSavings,
+  computePackPricing,
   formatCurrencyAmount,
   getDefaultCvOffer,
   getOfferBadgeLabel,
   getOfferPriceDisplay,
+  isCvAdaptationOffer,
   isEnglishCvOffer,
   isFullPackOffer,
   isPackWithCoverLetter,
   isRechargeOffer,
+  isStandaloneInterviewOffer,
   resolveOfferKind,
 } from '../lib/pricing';
 import { sanitizeCommunityUrl } from '../lib/publicStats';
@@ -76,6 +79,7 @@ import {
   CoverLetterLayout,
   CvData,
   CvFontFamily,
+  CvFontSize,
   CvTemplate,
   InterviewSessionDoc,
   InterviewSettings,
@@ -234,12 +238,19 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
       o.active !== false &&
       !o.archived &&
       resolveOfferKind(o) !== 'cover_letter' &&
-      !isRechargeOffer(o)
+      !isRechargeOffer(o) &&
+      !isStandaloneInterviewOffer(o)
   );
   const fallbackOfferList =
     activeOffers.length > 0
       ? activeOffers
-      : offers.filter((o) => o.active !== false && !o.archived && !isRechargeOffer(o));
+      : offers.filter(
+          (o) =>
+            o.active !== false &&
+            !o.archived &&
+            !isRechargeOffer(o) &&
+            !isStandaloneInterviewOffer(o)
+        );
   const preferredDefaultOffer =
     getDefaultCvOffer(fallbackOfferList) ||
     fallbackOfferList.find((o) => !isEnglishCvOffer(o)) ||
@@ -283,6 +294,11 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const [atsReport, setAtsReport] = useState<AtsReport | null>(null);
   const [interviewSession, setInterviewSession] = useState<InterviewSessionDoc | null>(null);
   const [interviewDraft, setInterviewDraft] = useState<InterviewPrepDraft | null>(null);
+
+  const [cvPageCount, setCvPageCount] = useState<number>(1);
+  const [autoFitBusy, setAutoFitBusy] = useState<boolean>(false);
+  const [autoFitNotice, setAutoFitNotice] = useState<string>('');
+  const autoFitQueueRef = useRef<CvFontSize[] | null>(null);
 
   const previewRef = useRef<HTMLDivElement | null>(null);
   const packLetterRef = useRef<HTMLDivElement | null>(null);
@@ -411,6 +427,67 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
   const isViewingEnglishVersion = displayLang === 'en' && Boolean(englishCv);
   const renderedCv = isViewingEnglishVersion && englishCv ? englishCv : cv;
   const effectiveUnlocked = isViewingEnglishVersion ? englishCvUnlocked : isUnlocked;
+
+  const applyFontSizeToActiveCv = (nextSize: CvFontSize, clearAutoFitNotice = true) => {
+    if (clearAutoFitNotice) {
+      autoFitQueueRef.current = null;
+      setAutoFitBusy(false);
+      setAutoFitNotice('');
+    }
+    if (isViewingEnglishVersion) {
+      setEnglishCv((prev) => (prev ? { ...prev, fontSize: nextSize } : prev));
+    } else {
+      setCv((prev) => ({ ...prev, fontSize: nextSize }));
+    }
+  };
+
+  const handleAutoFitTwoPages = () => {
+    const current = normalizeCvFontSize(renderedCv.fontSize, renderedCv);
+    const candidates: CvFontSize[] = ([14, 13, 12, 11, 10] as CvFontSize[]).filter(
+      (s) => s < current
+    );
+    if (current <= 10 || candidates.length === 0) {
+      setAutoFitNotice(
+        `Taille déjà au minimum (10 pt) : ce CV dense tient sur ${cvPageCount} pages.`
+      );
+      return;
+    }
+    setAutoFitNotice('');
+    setAutoFitBusy(true);
+    autoFitQueueRef.current = candidates.slice(1);
+    applyFontSizeToActiveCv(candidates[0], false);
+  };
+
+  const handleCvLayoutSettled = ({
+    fontSize: settledSize,
+    pageCount,
+  }: {
+    fontSize: CvFontSize;
+    pageCount: number;
+    completenessVerified: boolean;
+  }) => {
+    setCvPageCount(pageCount);
+    const queue = autoFitQueueRef.current;
+    if (queue === null) return;
+    if (pageCount <= 2) {
+      autoFitQueueRef.current = null;
+      setAutoFitBusy(false);
+      setAutoFitNotice(
+        `Ajusté automatiquement à ${settledSize} pt (${pageCount} page${pageCount > 1 ? 's' : ''}).`
+      );
+      return;
+    }
+    if (queue.length > 0) {
+      const next = queue.shift()!;
+      applyFontSizeToActiveCv(next, false);
+      return;
+    }
+    autoFitQueueRef.current = null;
+    setAutoFitBusy(false);
+    setAutoFitNotice(
+      `Taille réglée au minimum (10 pt). Ce CV complet tient sur ${pageCount} pages.`
+    );
+  };
 
   const defaultCvOffer = getDefaultCvOffer(offers);
   const chosenOffer =
@@ -1389,7 +1466,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                       ...exp,
                                       highlights: improved
                                         .split('\n')
-                                        .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+                                        .map((line) => stripImportedBulletPrefix(line))
                                         .filter(Boolean),
                                     };
                                     setCv({ ...cv, experiences: next });
@@ -1574,7 +1651,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               ...prev,
                               skills: improved
                                 .split(/,|\n/)
-                                .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
+                                .map((s) => stripImportedBulletPrefix(s))
                                 .filter(Boolean),
                             }))
                         )
@@ -1787,7 +1864,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               ...prev,
                               certifications: improved
                                 .split(/,|\n/)
-                                .map((s) => s.replace(/^[•\-*]\s*/, '').trim())
+                                .map((s) => stripImportedBulletPrefix(s))
                                 .filter(Boolean),
                             }))
                         )
@@ -2060,8 +2137,13 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                   </div>
 
                   <FontSizeSelector
-                    value={cv.fontSize}
-                    onChange={(size) => setCv((prev) => ({ ...prev, fontSize: size }))}
+                    value={renderedCv.fontSize}
+                    cvFormat={renderedCv.cvFormat}
+                    pageCount={cvPageCount}
+                    onAutoFitTwoPages={handleAutoFitTwoPages}
+                    autoFitBusy={autoFitBusy}
+                    autoFitNotice={autoFitNotice}
+                    onChange={(size) => applyFontSizeToActiveCv(size, true)}
                   />
 
                   <div>
@@ -2176,8 +2258,13 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                       <CvFormatSelector cv={cv} onChange={setCv} compact />
 
                       <FontSizeSelector
-                        value={cv.fontSize}
-                        onChange={(size) => setCv((prev) => ({ ...prev, fontSize: size }))}
+                        value={renderedCv.fontSize}
+                        cvFormat={renderedCv.cvFormat}
+                        pageCount={cvPageCount}
+                        onAutoFitTwoPages={handleAutoFitTwoPages}
+                        autoFitBusy={autoFitBusy}
+                        autoFitNotice={autoFitNotice}
+                        onChange={(size) => applyFontSizeToActiveCv(size, true)}
                       />
 
                       {/* Paid AI English Translation Card */}
@@ -2478,7 +2565,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             const active = offer.id === chosenOffer?.id;
                             const fullPack = isFullPackOffer(offer);
                             const badgeLabel = getOfferBadgeLabel(offer);
-                            const offerSavings = computePackSavings(
+                            const packPricing = computePackPricing(
                               offers.length > 0 ? offers : fallbackOfferList,
                               offer,
                               interviewSettings
@@ -2487,15 +2574,29 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               promoQuote?.valid && promoQuote.offerPrices?.[offer.id]?.applicable
                                 ? promoQuote.offerPrices[offer.id]
                                 : null;
+                            const effectiveAmount = offerQuote
+                              ? offerQuote.appliedPriceAmount
+                              : offer.priceAmount;
                             const offerDiscounted = Boolean(
                               offerQuote &&
                                 offerQuote.appliedPriceAmount < offerQuote.normalPriceAmount
                             );
-                            const normalDisp = getOfferPriceDisplay(offer.priceAmount, commerce);
-                            const effectiveDisp = getOfferPriceDisplay(
-                              offerQuote ? offerQuote.appliedPriceAmount : offer.priceAmount,
+                            const packSavingsAmount = packPricing.isPack
+                              ? Math.max(0, Math.round(packPricing.normalPriceAmount - effectiveAmount))
+                              : 0;
+                            const showPackSavings =
+                              packPricing.isPack &&
+                              packPricing.savingsAmount > 0 &&
+                              packSavingsAmount > 0;
+                            const showCrossedOut =
+                              showPackSavings || (!packPricing.isPack && offerDiscounted);
+                            const normalDisp = getOfferPriceDisplay(
+                              showPackSavings
+                                ? packPricing.normalPriceAmount
+                                : offerQuote?.normalPriceAmount ?? offer.priceAmount,
                               commerce
                             );
+                            const effectiveDisp = getOfferPriceDisplay(effectiveAmount, commerce);
                             return (
                               <button
                                 key={offer.id}
@@ -2505,7 +2606,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                   setShowPaymentBox(true);
                                   setCreatedOrderLink(null);
                                 }}
-                                className={`w-full rounded-xl border p-3 text-left flex items-center justify-between gap-3 transition-all duration-200 min-h-[56px] ${
+                                className={`w-full rounded-xl border p-3.5 text-left flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-3 transition-all duration-200 min-h-[56px] ${
                                   active
                                     ? 'border-[#C9A24D] bg-[#C9A24D]/12 ring-1 ring-[#C9A24D]/40'
                                     : fullPack
@@ -2513,9 +2614,9 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                     : 'border-slate-200 hover:border-slate-300'
                                 }`}
                               >
-                                <div className="min-w-0">
+                                <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
+                                    <p className="text-xs sm:text-sm font-bold text-[#0F172A] break-words">
                                       {offer.title}
                                     </p>
                                     {badgeLabel && (
@@ -2524,20 +2625,20 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                                         {badgeLabel}
                                       </span>
                                     )}
-                                    {offerSavings > 0 && (
+                                    {showPackSavings && (
                                       <span className="rounded-md bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 font-mono-tabular">
-                                        Économisez {formatCurrencyAmount(offerSavings, commerce.primaryCurrency)}
+                                        Économisez {formatCurrencyAmount(packSavingsAmount, commerce.primaryCurrency)}
                                       </span>
                                     )}
                                   </div>
                                   {offer.description && (
-                                    <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+                                    <p className="text-[11px] text-[#64748B] line-clamp-2 mt-0.5">
                                       {offer.description}
                                     </p>
                                   )}
                                 </div>
-                                <div className="text-right shrink-0">
-                                  {offerDiscounted && (
+                                <div className="w-full sm:w-auto text-left sm:text-right sm:shrink-0">
+                                  {showCrossedOut && (
                                     <span className="block text-[11px] text-[#64748B] line-through font-mono-tabular">
                                       {normalDisp.primaryText}
                                     </span>
@@ -2570,10 +2671,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               • Fiche entretien + {interviewSettings.includedEvaluations} évaluations
                               de réponses
                             </li>
-                            <li>
-                              • {adaptationSettings.includedAdaptations} adaptations à une offre
-                              d’emploi
-                            </li>
+                            <li>• 1 adaptation à une offre d’emploi</li>
                           </ul>
                         </div>
                       )}
@@ -2641,8 +2739,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                             : 'border-slate-200 bg-[#F8FAFC]/80'
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                          <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
                             <h3 className="text-sm font-bold text-[#0F172A] font-display">
                               Comment payer
                             </h3>
@@ -2650,7 +2748,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               Règlement hors application puis déblocage rapide par notre équipe.
                             </p>
                           </div>
-                          <div className="text-right shrink-0">
+                          <div className="w-full sm:w-auto text-left sm:text-right sm:shrink-0">
                             {hasPromoDiscount && (
                               <span className="block text-[11px] text-[#64748B] line-through font-mono-tabular">
                                 {normalPriceDisplay.primaryText}
@@ -2837,8 +2935,15 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
                               cvRef={{ kind: 'userCv', id: currentCvId }}
                               quota={{
                                 adaptationsRemaining:
-                                  typeof activeSavedCvDoc?.adaptationsRemaining === 'number'
+                                  activeSavedCvDoc?.status !== 'unlocked' &&
+                                  chosenOffer &&
+                                  (isFullPackOffer(chosenOffer) || isCvAdaptationOffer(chosenOffer))
+                                    ? 1
+                                    : typeof activeSavedCvDoc?.adaptationsRemaining === 'number'
                                     ? activeSavedCvDoc.adaptationsRemaining
+                                    : chosenOffer &&
+                                      (isFullPackOffer(chosenOffer) || isCvAdaptationOffer(chosenOffer))
+                                    ? 1
                                     : adaptationSettings.includedAdaptations,
                                 rechargesUsed:
                                   typeof activeSavedCvDoc?.rechargesUsed === 'number'
@@ -3092,7 +3197,7 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
             <p className="text-xs font-semibold text-[#64748B]">
               Modèle : <span className="text-[#0F172A]">{activeTemplate.name}</span> · Texte{' '}
               <span className="text-[#0F172A] font-mono-tabular">
-                {normalizeCvFontSize(renderedCv.fontSize)} pt
+                {normalizeCvFontSize(renderedCv.fontSize, renderedCv)} pt
               </span>
               {' · '}
               <span className="text-[#0F172A]">
@@ -3160,6 +3265,8 @@ export const CvWorkspace: React.FC<CvWorkspaceProps> = ({
             hasPhoto={activeTemplate.hasPhoto || Boolean(renderedCv.photoDataUrl)}
             showWatermark={!effectiveUnlocked}
             cvRef={previewRef}
+            onPageCountChange={setCvPageCount}
+            onLayoutSettled={handleCvLayoutSettled}
           />
         </div>
       </div>

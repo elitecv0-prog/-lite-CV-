@@ -10,6 +10,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { deduplicateEducationAndCertifications } from '../lib/cvContentRules';
+import { getDefaultCvFontSize, normalizeCvFontSize } from '../lib/cvDensity';
 import type { CvData, InternationalZone } from '../types/cv';
 
 interface EnglishTranslationModalProps {
@@ -126,16 +128,28 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
         );
       }
 
-      setDraft({
-        ...json.translatedCv,
-        cvFormat: meta.cvFormat,
-        cvLanguage: 'en',
-        internationalZone: meta.internationalZone,
-        pageFormat: meta.pageFormat,
-        fontFamily: sourceCv.fontFamily,
-        fontSize: sourceCv.fontSize,
-        photoDataUrl: undefined,
-      });
+      const defaultEnSize = getDefaultCvFontSize({ cvFormat: meta.cvFormat });
+      const inheritedSize =
+        sourceCv.fontSize && sourceCv.fontSize !== getDefaultCvFontSize(sourceCv)
+          ? sourceCv.fontSize
+          : defaultEnSize;
+
+      setDraft(
+        deduplicateEducationAndCertifications(
+          {
+            ...json.translatedCv,
+            cvFormat: meta.cvFormat,
+            cvLanguage: 'en',
+            englishTranslationValidated: true,
+            internationalZone: meta.internationalZone,
+            pageFormat: meta.pageFormat,
+            fontFamily: sourceCv.fontFamily,
+            fontSize: normalizeCvFontSize(inheritedSize, { cvFormat: meta.cvFormat }),
+            photoDataUrl: undefined,
+          },
+          { classifyShortCourses: true }
+        )
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -150,15 +164,21 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
   const handleValidate = () => {
     if (!draft) return;
     const meta = targetMeta(target);
-    onApplyEnglishCv({
-      ...draft,
-      cvFormat: meta.cvFormat,
-      cvLanguage: 'en',
-      internationalZone: meta.internationalZone,
-      pageFormat: meta.pageFormat,
-      fontFamily: draft.fontFamily || sourceCv.fontFamily,
-      fontSize: draft.fontSize || sourceCv.fontSize,
-    });
+    const defaultEnSize = getDefaultCvFontSize({ cvFormat: meta.cvFormat });
+    onApplyEnglishCv(
+      deduplicateEducationAndCertifications({
+        ...draft,
+        cvFormat: meta.cvFormat,
+        cvLanguage: 'en',
+        englishTranslationValidated: true,
+        internationalZone: meta.internationalZone,
+        pageFormat: meta.pageFormat,
+        fontFamily: draft.fontFamily || sourceCv.fontFamily,
+        fontSize: normalizeCvFontSize(draft.fontSize ?? defaultEnSize, {
+          cvFormat: meta.cvFormat,
+        }),
+      })
+    );
     onClose();
   };
 

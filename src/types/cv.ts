@@ -78,6 +78,7 @@ export interface CvData {
   fontSize?: CvFontSize;
   cvFormat?: CvFormat;
   cvLanguage?: CvLanguage;
+  englishTranslationValidated?: boolean;
   internationalZone?: InternationalZone;
   pageFormat?: CvPageFormat;
   summary: string;

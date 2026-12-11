@@ -1081,9 +1081,9 @@ export const CoverLetterWorkspace: React.FC<CoverLetterWorkspaceProps> = ({
         <section className="lg:col-span-6 space-y-4">
           {/* Action / Payment Card */}
           <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
+                <span className="block text-xs font-bold uppercase tracking-wider text-[#64748B] break-words">
                   {standaloneOffer.title}
                 </span>
                 <div className="mt-1 flex items-baseline gap-2 font-mono-tabular">

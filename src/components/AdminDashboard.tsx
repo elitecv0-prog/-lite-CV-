@@ -95,8 +95,10 @@ import {
   tryUploadToFirebaseStorage,
 } from '../lib/firebase';
 import {
+  arePotentialDuplicateOffers,
   buildWhatsAppUrl,
-  computePackSavings,
+  computePackPricing,
+  detectPotentialDuplicateOffers,
   findOfferByIdOrAlias,
   formatCurrencyAmount,
   getDefaultCvOffer,
@@ -104,11 +106,16 @@ import {
   getMissingDefaultOffersForRecovery,
   getOfferBadgeLabel,
   getOfferPriceDisplay,
+  isCvAdaptationOffer,
   isFullPackOffer,
+  isPackOffer,
   isPackWithCoverLetter,
+  isStandaloneAdaptationOffer,
+  isStandaloneInterviewOffer,
   isValidPromoCodeFormat,
   normalizePromoCode,
   resolveOfferKind,
+  sanitizeOfferRecord,
   sanitizePromoDisplayCode,
 } from '../lib/pricing';
 import {
@@ -503,10 +510,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       collection(db, 'offers'),
       (snap) => {
         const list: OfferItem[] = snap.docs
-          .map((d) => ({
-            ...(d.data() as Omit<OfferItem, 'id'>),
-            id: d.id,
-          }))
+          .map((d) =>
+            sanitizeOfferRecord({
+              ...(d.data() as Omit<OfferItem, 'id'>),
+              id: d.id,
+            })
+          )
           .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
         setPersistedOffers(list);
         setPersistedOffersLoaded(true);
@@ -545,7 +554,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       () => {}
     );
 
-    // One-time guarded non-destructive recovery of missing non-deleted canonical offers
+    // Non-destructive seeding of missing non-deleted canonical offers (and Pack complet legacy copy update)
     if (!autoSeedOffersRef.current) {
       autoSeedOffersRef.current = true;
       void (async () => {
@@ -555,9 +564,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             getDocs(collection(db, 'offers')),
           ]);
           const metaData = metaSnap.exists() ? (metaSnap.data() as Partial<OffersMetaDoc>) : null;
-          if (metaData?.seededDefaultsOnce) {
-            return;
-          }
           const deletedSet = new Set<string>();
           if (Array.isArray(metaData?.deletedDefaultIds)) {
             metaData.deletedDefaultIds.forEach((raw) => {
@@ -569,14 +575,137 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             id: d.id,
           }));
           const existingIdSet = new Set(existingDocs.map((o) => o.id));
-          const missingDefaults = DEFAULT_OFFERS.filter((def) => {
+
+          // Always ensure Pack complet legacy copy ("2 adaptations incluses") is updated once to "1 adaptation incluse" without altering price/status/other offers
+          const legacyFullPackDocs = existingDocs.filter((o) => {
+            if (!getEquivalentOfferIds('pack_complet').includes(o.id)) return false;
+            const desc = String(o.description || '');
+            const feats = Array.isArray(o.features) ? o.features : [];
+            return (
+              desc.includes('2 adaptations incluses') ||
+              feats.some((f) => f.includes('2 adaptations à une offre'))
+            );
+          });
+          if (legacyFullPackDocs.length > 0) {
+            await Promise.all(
+              legacyFullPackDocs.map((docItem) => {
+                const nextDesc = String(docItem.description || '').replace(
+                  /2\s+adaptations?\s+incluses?/gi,
+                  '1 adaptation incluse'
+                );
+                const nextFeatures = (Array.isArray(docItem.features) ? docItem.features : []).map(
+                  (f) =>
+                    f.replace(
+                      /2\s+adaptations?\s+à\s+une\s+offre\s+d[’']emploi\s+incluses?/gi,
+                      '1 adaptation à une offre d’emploi incluse'
+                    )
+                );
+                return updateDoc(doc(db, 'offers', docItem.id), {
+                  description: nextDesc,
+                  features: nextFeatures,
+                  updatedAt: serverTimestamp(),
+                });
+              })
+            );
+          }
+
+          // Clean up any legacy reference-price / mistaken pack/cover-letter/savings-badge fields on simple offers (e.g. "Adaptation")
+          const LEGACY_REF_KEYS = [
+            'normalPriceAmount',
+            'referencePriceAmount',
+            'referencePrice',
+            'oldPrice',
+            'oldPriceAmount',
+            'compareAtPrice',
+            'prixNormal',
+            'prixReference',
+            'savingsAmount',
+            'economie',
+          ] as const;
+          const dirtySimpleDocs = existingDocs.filter((docItem) => {
+            const raw = docItem as OfferItem & Record<string, unknown>;
+            const hasLegacyRef = LEGACY_REF_KEYS.some((k) => k in raw);
+            const standaloneAdapt = isStandaloneAdaptationOffer(docItem);
+            const isPack = isPackOffer(docItem);
+            const resolvedKind = resolveOfferKind(docItem);
+            const wrongCoverFlag =
+              standaloneAdapt && Boolean(docItem.includeCoverLetter);
+            const wrongPackKind =
+              !isPack && (docItem.offerKind === 'pack' || docItem.offerKind === 'full_pack');
+            const missingAdaptKind = standaloneAdapt && docItem.offerKind !== 'other';
+            const badgeText = String(docItem.badgeLabel || '').trim();
+            const badgeNorm = badgeText
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .toLowerCase();
+            const invalidBadge =
+              Boolean(badgeText) && (!isPack || badgeNorm.includes('economis'));
+            return (
+              hasLegacyRef ||
+              wrongCoverFlag ||
+              wrongPackKind ||
+              missingAdaptKind ||
+              invalidBadge ||
+              (resolvedKind !== 'pack' &&
+                resolvedKind !== 'full_pack' &&
+                resolvedKind !== 'cover_letter' &&
+                Boolean(docItem.includeCoverLetter))
+            );
+          });
+          if (dirtySimpleDocs.length > 0) {
+            await Promise.all(
+              dirtySimpleDocs.map((docItem) => {
+                const raw = docItem as OfferItem & Record<string, unknown>;
+                const resolvedKind = resolveOfferKind(docItem);
+                const isPack = isPackOffer(docItem);
+                const standaloneAdapt = isStandaloneAdaptationOffer(docItem);
+                const patch: Record<string, unknown> = {
+                  updatedAt: serverTimestamp(),
+                };
+                for (const k of LEGACY_REF_KEYS) {
+                  if (k in raw) patch[k] = deleteField();
+                }
+                if (standaloneAdapt) {
+                  patch.offerKind = 'other';
+                  patch.includeCoverLetter = false;
+                  patch.includeInterviewPrep = false;
+                  patch.includeAdaptations = true;
+                  if ('badgeLabel' in raw) patch.badgeLabel = deleteField();
+                } else if (!isPack) {
+                  patch.offerKind = resolvedKind;
+                  if (resolvedKind !== 'cover_letter') {
+                    patch.includeCoverLetter = false;
+                  }
+                  if ('badgeLabel' in raw) patch.badgeLabel = deleteField();
+                } else if (typeof docItem.badgeLabel === 'string') {
+                  const badgeNorm = docItem.badgeLabel
+                    .normalize('NFD')
+                    .replace(/[\u0300-\u036f]/g, '')
+                    .toLowerCase();
+                  if (!docItem.badgeLabel.trim() || badgeNorm.includes('economis')) {
+                    patch.badgeLabel = deleteField();
+                  }
+                }
+                return updateDoc(doc(db, 'offers', docItem.id), patch);
+              })
+            );
+          }
+
+          // After initial seeding, only seed brand-new canonical offers if not existing and never deleted
+          const candidateDefaults = metaData?.seededDefaultsOnce
+            ? DEFAULT_OFFERS.filter(
+                (def) => def.id === 'preparation_entretien' || def.id === 'cv_adaptation'
+              )
+            : DEFAULT_OFFERS;
+
+          const missingDefaults = candidateDefaults.filter((def) => {
             const equiv = getEquivalentOfferIds(def.id);
             if (equiv.some((id) => existingIdSet.has(id))) return false;
             if (equiv.some((id) => deletedSet.has(id))) return false;
             return true;
           });
 
-          if (missingDefaults.length > 0 && existingDocs.length > 0) {
+          if (missingDefaults.length > 0 && existingDocs.length > 0 && !metaData?.seededDefaultsOnce) {
             const backupId = `bkp_${Date.now()}`;
             await setDoc(doc(db, 'offerBackups', backupId), {
               reason: 'Sauvegarde automatique avant création des offres manquantes',
@@ -622,6 +751,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     includeCoverLetter: o.includeCoverLetter,
                     includeInterviewPrep: Boolean(o.includeInterviewPrep),
                     includeAdaptations: Boolean(o.includeAdaptations),
+                    ...(o.includeEnglishCv ? { includeEnglishCv: true } : {}),
                     ...(o.badgeLabel ? { badgeLabel: o.badgeLabel } : {}),
                     offerKind: o.offerKind || resolveOfferKind(o),
                     sortOrder: o.sortOrder,
@@ -634,17 +764,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             );
           }
 
-          await setDoc(
-            doc(db, 'settings', 'offersMeta'),
-            {
-              deletedDefaultIds: Array.isArray(metaData?.deletedDefaultIds)
-                ? metaData.deletedDefaultIds.slice(0, 50)
-                : [],
-              seededDefaultsOnce: true,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
+          if (!metaData?.seededDefaultsOnce) {
+            await setDoc(
+              doc(db, 'settings', 'offersMeta'),
+              {
+                deletedDefaultIds: Array.isArray(metaData?.deletedDefaultIds)
+                  ? metaData.deletedDefaultIds.slice(0, 50)
+                  : [],
+                seededDefaultsOnce: true,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          }
         } catch (err) {
           console.error('[admin-offers-init] Erreur initialisation offres manquantes:', err);
         }
@@ -1157,7 +1289,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         hasWordFile: Boolean(finalWordFile),
         pdfFileName: finalPdfFile?.name || '',
         wordFileName: finalWordFile?.name || '',
-        adaptationsRemaining: Math.max(0, Math.round(adaptationSettings?.includedAdaptations ?? 2)),
+        adaptationsRemaining:
+          fallbackLinkOffer &&
+          (isFullPackOffer(fallbackLinkOffer) || isCvAdaptationOffer(fallbackLinkOffer))
+            ? 1
+            : Math.max(0, Math.round(adaptationSettings?.includedAdaptations ?? 2)),
         rechargesUsed: 0,
         unlimitedAdaptations: false,
         rechargeRequested: false,
@@ -1242,6 +1378,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           allPool.find((o) => isPackWithCoverLetter(o))
         );
       }
+      if (clean.includes('cv') && clean.includes('adaptation') && !clean.includes('lettre')) {
+        return allPool.find((o) => isCvAdaptationOffer(o));
+      }
     }
     return undefined;
   };
@@ -1301,6 +1440,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           matchedOffer &&
             (resolveOfferKind(matchedOffer) === 'english_cv' || matchedOffer.includeEnglishCv)
         ) || cleanLabelLower.includes('anglais');
+      const isSingleAdaptationCv =
+        Boolean(matchedOffer && isCvAdaptationOffer(matchedOffer)) ||
+        (cleanLabelLower.includes('cv') &&
+          cleanLabelLower.includes('adaptation') &&
+          !cleanLabelLower.includes('lettre'));
+      const singleAdaptationOnly = unlockInterview || isSingleAdaptationCv;
       unlockedFullPack = unlockInterview;
 
       if (!resolvedOwnerUid) {
@@ -1312,25 +1457,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             : '';
       }
 
-      const includedAdaptCount = Math.max(
-        0,
-        Math.round(
-          adaptationSettings?.includedAdaptations ??
-            DEFAULT_ADAPTATION_SETTINGS.includedAdaptations
-        )
-      );
+      const includedAdaptCount = singleAdaptationOnly
+        ? 1
+        : Math.max(
+            0,
+            Math.round(
+              adaptationSettings?.includedAdaptations ??
+                DEFAULT_ADAPTATION_SETTINGS.includedAdaptations
+            )
+          );
       const currentAdaptRemaining =
         typeof targetData?.adaptationsRemaining === 'number'
           ? targetData.adaptationsRemaining
           : includedAdaptCount;
       const shouldEnsureAdaptations = matchedOffer ? matchedOffer.includeAdaptations !== false : true;
+      const wasAlreadyUnlocked = targetData?.status === 'unlocked';
+      const hasRechargesOrUnlimited =
+        Boolean(targetData?.unlimitedAdaptations) ||
+        (typeof targetData?.rechargesUsed === 'number' && targetData.rechargesUsed > 0);
+      const nextAdaptationsRemaining =
+        singleAdaptationOnly && !wasAlreadyUnlocked && !hasRechargesOrUnlimited
+          ? 1
+          : Math.max(currentAdaptRemaining, includedAdaptCount);
 
       tx.update(targetRef, {
         status: 'unlocked',
         countedInStats: true,
         ...(effectiveOfferId ? { offerId: effectiveOfferId } : {}),
         ...(shouldEnsureAdaptations
-          ? { adaptationsRemaining: Math.max(currentAdaptRemaining, includedAdaptCount) }
+          ? { adaptationsRemaining: nextAdaptationsRemaining }
           : {}),
         ...(unlockCoverLetter ? { includedCoverLetterUnlocked: true } : {}),
         ...(unlockInterview ? { interviewUnlocked: true } : {}),
@@ -1465,12 +1620,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         status: link.status,
         templateId: link.templateId,
         accentColor: link.accentColor,
-        fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
+        fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize, link.cvData),
         offerLabel: link.offerLabel || 'CV Professionnel',
         priceLabel: link.priceLabel || '',
         cvData: sanitizeCvForFirestore({
           ...(link.cvData || EMPTY_CV_DATA),
-          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize),
+          fontSize: normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize, link.cvData),
         }),
         ...(link.coverLetter ? { coverLetter: link.coverLetter } : {}),
         hasPdfFile: Boolean(link.hasPdfFile),
@@ -1697,27 +1852,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const buildOfferSnapshotItem = (o: OfferItem): OfferBackupSnapshotItem => ({
-    id: o.id,
-    title: String(o.title || ''),
-    description: String(o.description || ''),
-    priceLabel: String(
-      o.priceLabel || formatCurrencyAmount(Number(o.priceAmount || 0), commerce.primaryCurrency)
-    ),
-    priceAmount: Math.max(0, Number(o.priceAmount || 0)),
-    features: Array.isArray(o.features) ? o.features.slice(0, 8) : [],
-    active: o.active !== false,
-    archived: Boolean(o.archived),
-    includeWord: o.includeWord !== false,
-    includeCoverLetter: Boolean(o.includeCoverLetter),
-    includeInterviewPrep: Boolean(o.includeInterviewPrep),
-    includeAdaptations:
-      typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
-    includeEnglishCv: Boolean(o.includeEnglishCv) || resolveOfferKind(o) === 'english_cv',
-    ...(o.badgeLabel && o.badgeLabel.trim() ? { badgeLabel: o.badgeLabel.trim() } : {}),
-    offerKind: o.offerKind || resolveOfferKind(o),
-    sortOrder: Number(o.sortOrder || 0),
-  });
+  const buildOfferSnapshotItem = (rawOffer: OfferItem): OfferBackupSnapshotItem => {
+    const o = sanitizeOfferRecord(rawOffer);
+    return {
+      id: o.id,
+      title: String(o.title || ''),
+      description: String(o.description || ''),
+      priceLabel: String(
+        o.priceLabel || formatCurrencyAmount(Number(o.priceAmount || 0), commerce.primaryCurrency)
+      ),
+      priceAmount: Math.max(0, Number(o.priceAmount || 0)),
+      features: Array.isArray(o.features) ? o.features.slice(0, 8) : [],
+      active: o.active !== false,
+      archived: Boolean(o.archived),
+      includeWord: o.includeWord !== false,
+      includeCoverLetter: Boolean(o.includeCoverLetter),
+      includeInterviewPrep: Boolean(o.includeInterviewPrep),
+      includeAdaptations:
+        typeof o.includeAdaptations === 'boolean' ? o.includeAdaptations : false,
+      includeEnglishCv: Boolean(o.includeEnglishCv) || resolveOfferKind(o) === 'english_cv',
+      ...(o.badgeLabel && o.badgeLabel.trim() ? { badgeLabel: o.badgeLabel.trim() } : {}),
+      offerKind: o.offerKind || resolveOfferKind(o),
+      sortOrder: Number(o.sortOrder || 0),
+    };
+  };
 
   const createOffersBackupSnapshot = async (reason: string) => {
     const [existingSnap, metaSnap] = await Promise.all([
@@ -1775,14 +1933,41 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       const id = editingOfferId || buildStableCustomOfferId(offerTitle.trim(), existingIds);
       const numAmount = Math.max(0, Number(offerPriceAmount) || 0);
       const formattedLabel = formatCurrencyAmount(numAmount, commerce.primaryCurrency);
-      const isPackType = offerKindInput === 'pack' || offerKindInput === 'full_pack';
       const cleanedTitle = offerTitle.trim().slice(0, 100);
+      const draftCheckOffer: OfferItem = {
+        id,
+        title: cleanedTitle,
+        description: offerDesc.trim().slice(0, 300),
+        priceLabel: formattedLabel,
+        priceAmount: numAmount,
+        features: [],
+        active: true,
+        includeWord: offerIncludeWord,
+        includeCoverLetter: offerIncludeLetter || offerKindInput === 'cover_letter' || offerKindInput === 'pack' || offerKindInput === 'full_pack',
+        includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+        includeAdaptations: offerIncludeAdaptations || offerKindInput === 'cv' || offerKindInput === 'pack' || offerKindInput === 'full_pack',
+        includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
+        offerKind: offerKindInput,
+        sortOrder: 0,
+      };
+      const effectiveKind = resolveOfferKind(draftCheckOffer);
+      const effectiveIsPack = isPackOffer({ ...draftCheckOffer, offerKind: effectiveKind });
+      const effectiveIncludeCoverLetter =
+        effectiveKind === 'cover_letter' || effectiveIsPack
+          ? offerIncludeLetter || effectiveKind === 'cover_letter' || effectiveIsPack
+          : false;
       const cleanedFeatures = offerFeatures
         .split('\n')
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 8);
-      const cleanedBadge = offerBadgeLabel.trim().slice(0, 40);
+      const rawBadge = offerBadgeLabel.trim().slice(0, 40);
+      const rawBadgeNorm = rawBadge
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      const cleanedBadge =
+        effectiveIsPack && rawBadge && !rawBadgeNorm.includes('economis') ? rawBadge : '';
 
       if (editingOfferId) {
         const ref = doc(db, 'offers', id);
@@ -1796,14 +1981,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             priceAmount: numAmount,
             features: cleanedFeatures,
             includeWord: offerIncludeWord,
-            includeCoverLetter:
-              offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
-            includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+            includeCoverLetter: effectiveIncludeCoverLetter,
+            includeInterviewPrep: offerIncludeInterview || effectiveKind === 'full_pack',
             includeAdaptations:
-              offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
-            includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
+              offerIncludeAdaptations ||
+              effectiveKind === 'cv' ||
+              effectiveIsPack ||
+              isStandaloneAdaptationOffer(draftCheckOffer),
+            includeEnglishCv: offerIncludeEnglishCv || effectiveKind === 'english_cv',
             badgeLabel: cleanedBadge ? cleanedBadge : deleteField(),
-            offerKind: offerKindInput,
+            offerKind: effectiveKind,
             updatedAt: serverTimestamp(),
           });
         } else {
@@ -1819,14 +2006,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               active: existingOffer ? existingOffer.active !== false : true,
               archived: Boolean(existingOffer?.archived),
               includeWord: offerIncludeWord,
-              includeCoverLetter:
-                offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
-              includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+              includeCoverLetter: effectiveIncludeCoverLetter,
+              includeInterviewPrep: offerIncludeInterview || effectiveKind === 'full_pack',
               includeAdaptations:
-                offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
-              includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
+                offerIncludeAdaptations ||
+                effectiveKind === 'cv' ||
+                effectiveIsPack ||
+                isStandaloneAdaptationOffer(draftCheckOffer),
+              includeEnglishCv: offerIncludeEnglishCv || effectiveKind === 'english_cv',
               ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
-              offerKind: offerKindInput,
+              offerKind: effectiveKind,
               sortOrder: existingOffer?.sortOrder || adminOffersList.length + 1,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
@@ -1851,14 +2040,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             active: true,
             archived: false,
             includeWord: offerIncludeWord,
-            includeCoverLetter:
-              offerIncludeLetter || offerKindInput === 'cover_letter' || isPackType,
-            includeInterviewPrep: offerIncludeInterview || offerKindInput === 'full_pack',
+            includeCoverLetter: effectiveIncludeCoverLetter,
+            includeInterviewPrep: offerIncludeInterview || effectiveKind === 'full_pack',
             includeAdaptations:
-              offerIncludeAdaptations || offerKindInput === 'cv' || isPackType,
-            includeEnglishCv: offerIncludeEnglishCv || offerKindInput === 'english_cv',
+              offerIncludeAdaptations ||
+              effectiveKind === 'cv' ||
+              effectiveIsPack ||
+              isStandaloneAdaptationOffer(draftCheckOffer),
+            includeEnglishCv: offerIncludeEnglishCv || effectiveKind === 'english_cv',
             ...(cleanedBadge ? { badgeLabel: cleanedBadge } : {}),
-            offerKind: offerKindInput,
+            offerKind: effectiveKind,
             sortOrder: Math.min(1000, maxSort + 1),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -1978,7 +2169,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       const currentIdsSet = new Set(currentDocs.map((d) => d.id));
       await Promise.all(
-        snapshotList.map((o) => {
+        snapshotList.map((rawO) => {
+          const o = sanitizeOfferRecord(rawO as OfferItem);
           const existsInDb = currentIdsSet.has(o.id);
           return setDoc(
             doc(db, 'offers', o.id),
@@ -2228,6 +2420,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         unlockedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      const matchedOrderOffer = resolveOfferForUnlock(ord.offerId, ord.offerTitle);
+      const isStandaloneInterview = Boolean(
+        matchedOrderOffer && isStandaloneInterviewOffer(matchedOrderOffer)
+      );
+
+      if (isStandaloneInterview) {
+        if (ord.targetType === 'userCv' && ord.cvId) {
+          await updateDoc(doc(db, 'userCvs', ord.cvId), {
+            interviewUnlocked: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        } else if (ord.targetType === 'privateLink' && ord.cvId) {
+          await updateDoc(doc(db, 'privateLinks', ord.cvId), {
+            interviewUnlocked: true,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+
+        const targetEvalQuota = Math.max(
+          1,
+          Math.round(
+            interviewSettings?.includedEvaluations ??
+              DEFAULT_INTERVIEW_SETTINGS.includedEvaluations
+          )
+        );
+        if (ord.userId && ord.userId !== 'guest') {
+          const matchingSessions = interviewSessionsList.filter(
+            (sess) =>
+              sess.userId === ord.userId &&
+              (!ord.cvId || ord.targetType === 'other' || sess.cvId === ord.cvId || !sess.cvId)
+          );
+          await Promise.all(
+            matchingSessions.map(async (sess) => {
+              const curRemaining =
+                typeof sess.evaluationsRemaining === 'number' ? sess.evaluationsRemaining : 0;
+              if (!sess.unlimitedEvaluations && curRemaining < targetEvalQuota) {
+                await updateDoc(doc(db, 'users', sess.userId, 'interviewSessions', sess.id), {
+                  evaluationsRemaining: targetEvalQuota,
+                  updatedAt: serverTimestamp(),
+                }).catch(() => {});
+              }
+            })
+          );
+        }
+
+        setOrderNotice(
+          `Préparation à l’entretien débloquée pour la commande ${ord.id} (${targetEvalQuota} évaluations activées).`
+        );
+        setTimeout(() => setOrderNotice(''), 3500);
+        return;
+      }
 
       if (ord.coverLetterId) {
         await updateDoc(doc(db, 'coverLetters', ord.coverLetterId), {
@@ -3401,7 +3645,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             Fichiers : {link.hasPdfFile ? 'PDF' : ''}
                             {link.hasPdfFile && link.hasWordFile ? ' + ' : ''}
                             {link.hasWordFile ? 'Word' : ''} · Texte{' '}
-                            {normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize)} pt
+                            {normalizeCvFontSize(link.fontSize ?? link.cvData?.fontSize, link.cvData)} pt
                           </p>
                         </div>
 
@@ -5416,7 +5660,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold"
                 >
                   <option value="cover_letter">Lettre de motivation seule</option>
-                  <option value="cv">CV seul</option>
+                  <option value="cv">CV seul / CV + adaptation</option>
                   <option value="english_cv">CV en anglais (Traduction IA)</option>
                   <option value="pack">Pack CV + lettre de motivation</option>
                   <option value="full_pack">
@@ -5505,6 +5749,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   CV en anglais inclus (traduction IA + export EN)
                 </label>
               </div>
+                {offerTitle.trim() && (() => {
+                  const formDupes = adminOffersList.filter(
+                    (existing) =>
+                      !existing.archived &&
+                      existing.id !== editingOfferId &&
+                      arePotentialDuplicateOffers(
+                        {
+                          ...existing,
+                          id: editingOfferId || '__draft_offer__',
+                          title: offerTitle,
+                          priceAmount: Number(offerPriceAmount) || 0,
+                        },
+                        existing
+                      )
+                  );
+                  if (formDupes.length === 0) return null;
+                  return (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900">
+                      Doublon potentiel : une offre proche au même tarif existe déjà (
+                      {formDupes.map((d) => `« ${d.title} »`).join(', ')}).
+                    </div>
+                  );
+                })()}
               <div className="flex gap-2">
                 <button
                   type="submit"
@@ -5572,30 +5839,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 const simplePackOffer = visibleOffers.find((o) => resolveOfferKind(o) === 'pack');
                 const fullPackOffer = visibleOffers.find((o) => isFullPackOffer(o));
-                const simplePackSavings = simplePackOffer
-                  ? computePackSavings(visibleOffers, simplePackOffer, interviewSettings)
-                  : computePackSavings(visibleOffers, undefined, interviewSettings);
-                const fullPackSavings = fullPackOffer
-                  ? computePackSavings(visibleOffers, fullPackOffer, interviewSettings)
-                  : 0;
+                const simplePackPricing = simplePackOffer
+                  ? computePackPricing(visibleOffers, simplePackOffer, interviewSettings)
+                  : computePackPricing(visibleOffers, undefined, interviewSettings);
+                const fullPackPricing = fullPackOffer
+                  ? computePackPricing(visibleOffers, fullPackOffer, interviewSettings)
+                  : { isPack: true, normalPriceAmount: 0, packPriceAmount: 0, savingsAmount: 0 };
+                const duplicateAnalysis = detectPotentialDuplicateOffers(visibleOffers);
                 const displayedList =
                   offerFilterMode === 'archived' ? archivedOffers : visibleOffers;
 
                 return (
                   <>
+                    {duplicateAnalysis.groups.length > 0 && (
+                      <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 space-y-2.5 text-xs text-amber-950">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                          <div className="space-y-1 flex-1 min-w-0">
+                            <p className="font-bold text-amber-950">
+                              Doublons potentiels détectés ({duplicateAnalysis.groups.length})
+                            </p>
+                            <p className="text-[11px] text-amber-900">
+                              Ces offres ont le même prix et un nom très proche. Rien n’est supprimé
+                              automatiquement : vérifiez et supprimez manuellement si besoin.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          {duplicateAnalysis.groups.map((grp) => (
+                            <div
+                              key={grp.key}
+                              className="rounded-xl border border-amber-200 bg-white/85 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="text-[11px] font-bold text-slate-900">
+                                  {grp.offers.map((item) => `« ${item.title} »`).join(' · ')}
+                                </p>
+                                <p className="text-[11px] text-slate-600 font-mono-tabular">
+                                  Même tarif :{' '}
+                                  {formatCurrencyAmount(grp.priceAmount, commerce.primaryCurrency)}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {grp.offers.map((item) => (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    onClick={() => setPendingDeleteOffer(item)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2 py-1 text-[11px] font-semibold text-rose-800"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Supprimer « {item.title} »
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-3 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="space-y-0.5">
                           <p className="font-bold text-slate-900">
                             Économie Pack CV + lettre :{' '}
                             <span className="font-mono-tabular text-emerald-700">
-                              {formatCurrencyAmount(simplePackSavings, commerce.primaryCurrency)}
+                              {formatCurrencyAmount(
+                                simplePackPricing.savingsAmount,
+                                commerce.primaryCurrency
+                              )}
                             </span>
                             {fullPackOffer && (
                               <>
                                 {' · '}Pack complet :{' '}
                                 <span className="font-mono-tabular text-emerald-700">
-                                  {formatCurrencyAmount(fullPackSavings, commerce.primaryCurrency)}
+                                  {formatCurrencyAmount(
+                                    fullPackPricing.savingsAmount,
+                                    commerce.primaryCurrency
+                                  )}
                                 </span>
                               </>
                             )}
@@ -5679,24 +6001,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         const kind = resolveOfferKind(o);
                         const fullPack = isFullPackOffer(o);
                         const badge = getOfferBadgeLabel(o);
-                        const savings = computePackSavings(visibleOffers, o, interviewSettings);
+                        const packPricing = computePackPricing(visibleOffers, o, interviewSettings);
+                        const showPackSavings =
+                          packPricing.isPack && packPricing.savingsAmount > 0;
+                        const isSuspectedDuplicate = duplicateAnalysis.duplicateOfferIds.has(o.id);
                         return (
                           <div
                             key={o.id}
-                            className={`rounded-2xl bg-white border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                            className={`rounded-2xl bg-white border p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
                               o.archived
                                 ? 'border-slate-200 bg-slate-50/70'
+                                : isSuspectedDuplicate
+                                ? 'border-amber-300 bg-amber-50/20'
                                 : fullPack
                                 ? 'border-[#C9A24D] ring-1 ring-[#C9A24D]/35'
                                 : 'border-slate-200'
                             }`}
                           >
-                            <div className="min-w-0 flex-1">
+                            <div className="min-w-0 flex-1 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <p className="text-sm font-bold text-slate-900">{o.title}</p>
+                                <p className="w-full sm:w-auto text-sm font-bold text-slate-900 break-words">
+                                  {o.title}
+                                </p>
                                 {badge && (
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#0F172A] text-[#E2C275]">
                                     {badge}
+                                  </span>
+                                )}
+                                {isSuspectedDuplicate && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                                    Doublon potentiel
+                                  </span>
+                                )}
+                                {showPackSavings && (
+                                  <span className="text-xs line-through text-slate-400 font-mono-tabular">
+                                    {formatCurrencyAmount(
+                                      packPricing.normalPriceAmount,
+                                      commerce.primaryCurrency
+                                    )}
                                   </span>
                                 )}
                                 <span className="text-xs font-bold text-blue-700 font-mono-tabular">
@@ -5707,10 +6049,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     ({disp.secondaryText})
                                   </span>
                                 )}
-                                {savings > 0 && (
+                                {showPackSavings && (
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono-tabular">
                                     Économisez{' '}
-                                    {formatCurrencyAmount(savings, commerce.primaryCurrency)}
+                                    {formatCurrencyAmount(
+                                      packPricing.savingsAmount,
+                                      commerce.primaryCurrency
+                                    )}
                                   </span>
                                 )}
                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-600">
@@ -5747,7 +6092,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   {o.archived ? 'Archivée' : o.active ? 'Active' : 'Désactivée'}
                                 </span>
                               </div>
-                              <p className="text-xs text-slate-500 mt-0.5">{o.description}</p>
+                              <p className="text-xs text-slate-500">{o.description}</p>
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">

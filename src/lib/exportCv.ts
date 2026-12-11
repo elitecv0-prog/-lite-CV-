@@ -4,6 +4,7 @@ import { toJpeg, toPng } from 'html-to-image';
 import { jsPDF } from 'jspdf';
 import { buildLayoutPreservingDocxDocument, type DocxLayoutMeta } from './docxLayoutBuilder';
 import { normalizeCvFontSize } from './cvDensity';
+import { deduplicateEducationAndCertifications } from './cvContentRules';
 import { CvData } from '../types/cv';
 
 export function fileToBase64(file: File): Promise<string> {
@@ -50,40 +51,50 @@ export function base64ToFile(base64Data: string, mimeType: string, fileName: str
 
 export async function renderCvElementToPdfFile(
   element: HTMLElement,
-  fileName: string
+  fileName: string,
+  explicitPageFormat?: 'a4' | 'letter'
 ): Promise<File> {
   const pageNodes = Array.from(element.querySelectorAll<HTMLElement>('[data-cv-page="true"]'));
   const targets = pageNodes.length > 0 ? pageNodes : [element];
 
+  const firstAttr = targets[0]?.getAttribute('data-page-format');
+  const firstPageFmt: 'a4' | 'letter' =
+    firstAttr === 'letter' || (!firstAttr && explicitPageFormat === 'letter') ? 'letter' : 'a4';
+
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: 'a4',
+    format: firstPageFmt,
     compress: true,
   });
 
-  const pdfWidth = pdf.internal.pageSize.getWidth();
-  const pdfHeight = pdf.internal.pageSize.getHeight();
-
   for (let i = 0; i < targets.length; i++) {
     const node = targets[i];
+    const nodeAttr = node.getAttribute('data-page-format');
+    const nodeFmt: 'a4' | 'letter' =
+      nodeAttr === 'letter' || (!nodeAttr && firstPageFmt === 'letter') ? 'letter' : 'a4';
+    const pxW = nodeFmt === 'letter' ? 816 : 794;
+    const pxH = nodeFmt === 'letter' ? 1056 : 1123;
+
     const dataUrl = await toJpeg(node, {
       quality: 0.92,
       pixelRatio: 2,
-      width: 794,
-      height: 1123,
+      width: pxW,
+      height: pxH,
       backgroundColor: '#ffffff',
       cacheBust: true,
       style: {
         transform: 'scale(1)',
         transformOrigin: 'top left',
-        width: '794px',
-        height: '1123px',
+        width: `${pxW}px`,
+        height: `${pxH}px`,
       },
     });
     if (i > 0) {
-      pdf.addPage('a4', 'portrait');
+      pdf.addPage(nodeFmt, 'portrait');
     }
+    const pdfWidth = pdf.internal.pageSize.getWidth();
+    const pdfHeight = pdf.internal.pageSize.getHeight();
     pdf.addImage(dataUrl, 'JPEG', 0, 0, pdfWidth, pdfHeight, undefined, 'MEDIUM');
   }
 
@@ -341,16 +352,17 @@ export async function downloadServerProtectedWord(params: {
 }
 
 export function sanitizeCvForFirestore(cv: CvData): CvData {
+  const deduped = deduplicateEducationAndCertifications(cv);
   const cleaned: CvData = {
-    fullName: cv.fullName || '',
-    headline: cv.headline || '',
-    email: cv.email || '',
-    phone: cv.phone || '',
-    location: cv.location || '',
-    website: cv.website || '',
-    summary: cv.summary || '',
-    experiences: Array.isArray(cv.experiences)
-      ? cv.experiences.map((exp) => ({
+    fullName: deduped.fullName || '',
+    headline: deduped.headline || '',
+    email: deduped.email || '',
+    phone: deduped.phone || '',
+    location: deduped.location || '',
+    website: deduped.website || '',
+    summary: deduped.summary || '',
+    experiences: Array.isArray(deduped.experiences)
+      ? deduped.experiences.map((exp) => ({
           role: exp.role || '',
           company: exp.company || '',
           period: exp.period || '',
@@ -358,57 +370,60 @@ export function sanitizeCvForFirestore(cv: CvData): CvData {
           highlights: Array.isArray(exp.highlights) ? exp.highlights.filter((h) => typeof h === 'string') : [],
         }))
       : [],
-    education: Array.isArray(cv.education)
-      ? cv.education.map((edu) => ({
+    education: Array.isArray(deduped.education)
+      ? deduped.education.map((edu) => ({
           degree: edu.degree || '',
           school: edu.school || '',
           period: edu.period || '',
           details: edu.details || '',
         }))
       : [],
-    skills: Array.isArray(cv.skills) ? cv.skills.filter(Boolean) : [],
-    languages: Array.isArray(cv.languages) ? cv.languages.filter(Boolean) : [],
-    certifications: Array.isArray(cv.certifications) ? cv.certifications.filter(Boolean) : [],
+    skills: Array.isArray(deduped.skills) ? deduped.skills.filter(Boolean) : [],
+    languages: Array.isArray(deduped.languages) ? deduped.languages.filter(Boolean) : [],
+    certifications: Array.isArray(deduped.certifications) ? deduped.certifications.filter(Boolean) : [],
   };
 
-  if (cv.photoDataUrl) {
-    cleaned.photoDataUrl = cv.photoDataUrl;
+  if (deduped.photoDataUrl) {
+    cleaned.photoDataUrl = deduped.photoDataUrl;
   }
-  if (cv.fontFamily) {
-    cleaned.fontFamily = cv.fontFamily;
+  if (deduped.fontFamily) {
+    cleaned.fontFamily = deduped.fontFamily;
   }
-  cleaned.fontSize = normalizeCvFontSize(cv.fontSize);
-  if (cv.cvFormat === 'canada' || cv.cvFormat === 'international_en' || cv.cvFormat === 'fr_afrique') {
-    cleaned.cvFormat = cv.cvFormat;
+  cleaned.fontSize = normalizeCvFontSize(deduped.fontSize, deduped);
+  if (deduped.cvFormat === 'canada' || deduped.cvFormat === 'international_en' || deduped.cvFormat === 'fr_afrique') {
+    cleaned.cvFormat = deduped.cvFormat;
   }
-  if (cv.cvLanguage === 'fr' || cv.cvLanguage === 'en') {
-    cleaned.cvLanguage = cv.cvLanguage;
+  if (deduped.cvLanguage === 'fr' || deduped.cvLanguage === 'en') {
+    cleaned.cvLanguage = deduped.cvLanguage;
   }
-  if (cv.internationalZone === 'usa' || cv.internationalZone === 'uk_europe') {
-    cleaned.internationalZone = cv.internationalZone;
+  if (deduped.englishTranslationValidated === true) {
+    cleaned.englishTranslationValidated = true;
   }
-  if (cv.pageFormat === 'a4' || cv.pageFormat === 'letter') {
-    cleaned.pageFormat = cv.pageFormat;
+  if (deduped.internationalZone === 'usa' || deduped.internationalZone === 'uk_europe') {
+    cleaned.internationalZone = deduped.internationalZone;
   }
-  if (Array.isArray(cv.skillLevels) && cv.skillLevels.length > 0) {
-    cleaned.skillLevels = cv.skillLevels.map((s) => ({
+  if (deduped.pageFormat === 'a4' || deduped.pageFormat === 'letter') {
+    cleaned.pageFormat = deduped.pageFormat;
+  }
+  if (Array.isArray(deduped.skillLevels) && deduped.skillLevels.length > 0) {
+    cleaned.skillLevels = deduped.skillLevels.map((s) => ({
       name: s.name || '',
       level: Number(s.level) || 80,
     }));
   }
-  if (Array.isArray(cv.qualities) && cv.qualities.length > 0) {
-    cleaned.qualities = cv.qualities.filter(Boolean);
+  if (Array.isArray(deduped.qualities) && deduped.qualities.length > 0) {
+    cleaned.qualities = deduped.qualities.filter(Boolean);
   }
-  if (Array.isArray(cv.projects) && cv.projects.length > 0) {
-    cleaned.projects = cv.projects.map((p) => ({
+  if (Array.isArray(deduped.projects) && deduped.projects.length > 0) {
+    cleaned.projects = deduped.projects.map((p) => ({
       title: p.title || '',
       role: p.role || '',
       period: p.period || '',
       description: p.description || '',
     }));
   }
-  if (Array.isArray(cv.interests) && cv.interests.length > 0) {
-    cleaned.interests = cv.interests.filter(Boolean);
+  if (Array.isArray(deduped.interests) && deduped.interests.length > 0) {
+    cleaned.interests = deduped.interests.filter(Boolean);
   }
 
   return cleaned;

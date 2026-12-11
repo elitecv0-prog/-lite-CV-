@@ -17,6 +17,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { stripImportedBulletPrefix } from '../lib/cvContentRules';
 import { CV_FORMAT_PHOTO_NOTICE, normalizeCvFormat } from '../lib/cvFormat';
 import {
   LANGUAGE_LEVEL_OPTIONS,
@@ -38,7 +39,7 @@ interface FullCvSectionEditorProps {
 function splitListText(raw: string): string[] {
   return raw
     .split(/[\n,]/)
-    .map((s) => s.trim())
+    .map((s) => stripImportedBulletPrefix(s))
     .filter(Boolean);
 }
 
@@ -643,7 +644,7 @@ export const FullCvSectionEditor: React.FC<FullCvSectionEditorProps> = ({
                                 next[idx] = {
                                   ...expDraft,
                                   highlights: (expDraft.highlights || [])
-                                    .map((h) => h.trim())
+                                    .map((h) => stripImportedBulletPrefix(h))
                                     .filter(Boolean),
                                 };
                                 onChange({ ...cv, experiences: next });

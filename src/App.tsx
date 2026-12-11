@@ -36,6 +36,7 @@ import {
   HelpModal,
   ImportCvModal,
   InstallModal,
+  InterviewPrepOrderModal,
   PricingModal,
   ShareAppModal,
 } from './components/Modals';
@@ -55,11 +56,15 @@ import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { usePWAUpdate } from './hooks/usePWAUpdate';
 import { consumeGoogleRedirectResult } from './lib/auth';
 import {
+  findOfferByIdOrAlias,
   isEnglishCvOffer,
+  isFullPackOffer,
   isRechargeOffer,
+  isStandaloneInterviewOffer,
   isValidPromoCodeFormat,
   mergeMissingDefaultOffers,
   resolveOfferKind,
+  sanitizeOfferRecord,
   sanitizePromoDisplayCode,
 } from './lib/pricing';
 import { sanitizePrivateToken } from './lib/privateLinks';
@@ -257,7 +262,9 @@ export default function App() {
     const deletedIds = Array.isArray(offersMeta?.deletedDefaultIds)
       ? offersMeta.deletedDefaultIds
       : [];
-    return mergeMissingDefaultOffers(persistedOffers, DEFAULT_OFFERS, deletedIds);
+    return mergeMissingDefaultOffers(persistedOffers, DEFAULT_OFFERS, deletedIds).map((o) =>
+      sanitizeOfferRecord(o)
+    );
   }, [persistedOffers, offersMeta, offersMetaLoaded]);
   const [customTemplatesMap, setCustomTemplatesMap] = useState<Record<string, CvTemplate>>({});
   const [savedCvs, setSavedCvs] = useState<UserCvDoc[]>([]);
@@ -316,6 +323,7 @@ export default function App() {
   const [accountModalMode, setAccountModalMode] = useState<'login' | 'register'>('login');
   const [shareOpen, setShareOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  const [interviewOrderOffer, setInterviewOrderOffer] = useState<OfferItem | null>(null);
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const { updateAvailable, isUpdating, applyUpdate } = usePWAUpdate();
@@ -531,10 +539,12 @@ export default function App() {
       collection(db, 'offers'),
       (snap) => {
         const list = snap.docs
-          .map((d) => ({
-            ...(d.data() as Omit<OfferItem, 'id'>),
-            id: d.id,
-          }))
+          .map((d) =>
+            sanitizeOfferRecord({
+              ...(d.data() as Omit<OfferItem, 'id'>),
+              id: d.id,
+            })
+          )
           .sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
         setPersistedOffers(list);
       },
@@ -766,7 +776,7 @@ export default function App() {
     const cleanEnglishCv = payload.englishCvData
       ? sanitizeCvForFirestore(payload.englishCvData)
       : undefined;
-    const fontSize = normalizeCvFontSize(cleanCv.fontSize);
+    const fontSize = normalizeCvFontSize(cleanCv.fontSize, cleanCv);
     const safeUserEmail = user.email ? user.email.trim().slice(0, 180) : '';
     try {
       if (payload.id) {
@@ -786,6 +796,7 @@ export default function App() {
         });
         return payload.id;
       }
+      const initialAdaptationsForCv = adaptationSettings.includedAdaptations;
       const created = await addDoc(collection(db, 'userCvs'), {
         userId: user.uid,
         title: payload.title,
@@ -797,7 +808,7 @@ export default function App() {
         ...(cleanEnglishCv ? { englishCvData: cleanEnglishCv } : {}),
         ...(payload.activeDisplayLang ? { activeDisplayLang: payload.activeDisplayLang } : {}),
         ...(safeUserEmail ? { userEmail: safeUserEmail } : {}),
-        adaptationsRemaining: adaptationSettings.includedAdaptations,
+        adaptationsRemaining: initialAdaptationsForCv,
         rechargesUsed: 0,
         unlimitedAdaptations: false,
         rechargeRequested: false,
@@ -845,12 +856,13 @@ export default function App() {
       isEnglishChosen
         ? {
             ...EMPTY_CV_DATA,
+            fontSize: 11,
             cvFormat: 'international_en',
             cvLanguage: 'en',
             internationalZone: 'uk_europe',
             pageFormat: 'a4',
           }
-        : { ...EMPTY_CV_DATA }
+        : { ...EMPTY_CV_DATA, fontSize: 12 }
     );
     setWorkspaceEnglishCv(null);
     setWorkspaceDisplayLang('fr');
@@ -875,7 +887,7 @@ export default function App() {
     }
     setWorkspaceCvData({
       ...importedData,
-      fontSize: normalizeCvFontSize(importedData.fontSize),
+      fontSize: normalizeCvFontSize(importedData.fontSize, importedData),
     });
     setWorkspaceEnglishCv(null);
     setWorkspaceDisplayLang('fr');
@@ -894,9 +906,13 @@ export default function App() {
     setSelectedTemplateId(cvDoc.templateId);
     setWorkspaceCvData({
       ...cvDoc.cvData,
-      fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize),
+      fontSize: normalizeCvFontSize(cvDoc.fontSize ?? cvDoc.cvData?.fontSize, cvDoc.cvData),
     });
-    setWorkspaceEnglishCv(cvDoc.englishCvData || null);
+    setWorkspaceEnglishCv(
+      cvDoc.englishCvData
+        ? { ...cvDoc.englishCvData, englishTranslationValidated: true }
+        : null
+    );
     setWorkspaceDisplayLang(
       cvDoc.activeDisplayLang === 'en' && cvDoc.englishCvData ? 'en' : 'fr'
     );
@@ -1608,6 +1624,8 @@ export default function App() {
           onChooseOffer={(offer) => {
             if (resolveOfferKind(offer) === 'cover_letter') {
               openCoverLetterRoute();
+            } else if (isStandaloneInterviewOffer(offer)) {
+              setInterviewOrderOffer(offer);
             } else if (isRechargeOffer(offer)) {
               if (user) {
                 openClientSpaceRoute();
@@ -1660,6 +1678,26 @@ export default function App() {
           isInstallable={isInstallable}
           onTriggerNativeInstall={install}
           onClose={() => setInstallOpen(false)}
+        />
+
+        <InterviewPrepOrderModal
+          open={Boolean(interviewOrderOffer)}
+          offer={interviewOrderOffer}
+          commerce={commerceSettings}
+          user={user}
+          savedCvs={savedCvs}
+          activePromoCode={activePromoCode}
+          promoQuote={promoQuote}
+          onPromoChange={handlePromoChange}
+          onOpenInterviewWorkspace={() => {
+            if (user) {
+              openClientSpaceRoute();
+            } else {
+              setAccountModalMode('login');
+              setAccountOpen(true);
+            }
+          }}
+          onClose={() => setInterviewOrderOffer(null)}
         />
 
         {/* SHARE COPIED TOAST */}

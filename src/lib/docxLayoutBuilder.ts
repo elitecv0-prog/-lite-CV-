@@ -12,6 +12,7 @@ import {
   VerticalAlign,
   WidthType,
 } from 'docx';
+import { parseCertificationEntry } from './cvContentRules.ts';
 import { computeCvDensity } from './cvDensity.ts';
 import {
   formatCvPeriodForFormat,
@@ -20,7 +21,7 @@ import {
   type CvSectionHeadings,
 } from './cvFormat.ts';
 import { formatLanguageDisplayLabel } from './languageUtils.ts';
-import type { CvData } from '../types/cv.ts';
+import type { CvData, CvEducation, CvExperience, CvProject } from '../types/cv.ts';
 
 export interface DocxLayoutMeta {
   layoutStyle?: 'two-col-left' | 'two-col-right' | 'top-banner' | 'single-col';
@@ -47,12 +48,34 @@ function hp(pt: number): number {
 interface DocxTypoSizes {
   bodyHp: number;
   headingHp: number;
+  sbHeadingHp: number;
   expTitleHp: number;
   metaHp: number;
   nameHp: number;
   sidebarNameHp: number;
   headlineHp: number;
   lineSpacing: number;
+}
+
+interface MeasuredParaGroup {
+  sectionKey: 'header' | 'summary' | 'exp' | 'edu' | 'proj' | 'extra';
+  paragraphs: Paragraph[];
+  estTwips: number;
+}
+
+function estimateTextTwips(
+  text: string,
+  fontHp: number,
+  lineSpacing: number,
+  charsPerLine: number,
+  beforeTwips = 0,
+  afterTwips = 0
+): number {
+  const len = (text || '').trim().length;
+  const lines = Math.max(1, Math.ceil(len / Math.max(18, charsPerLine)));
+  const pt = fontHp / 2;
+  const singleLineTwips = pt * 20 * (lineSpacing / 240);
+  return Math.round(beforeTwips + afterTwips + lines * singleLineTwips);
 }
 
 function buildSectionHeading(
@@ -67,7 +90,7 @@ function buildSectionHeading(
     heading: HeadingLevel.HEADING_2,
     keepNext: true,
     keepLines: true,
-    spacing: { before: sc(200, spacingScale), after: sc(80, spacingScale) },
+    spacing: { before: sc(180, spacingScale), after: sc(75, spacingScale) },
     border: {
       bottom: {
         color: borderColorHex,
@@ -86,6 +109,285 @@ function buildSectionHeading(
       }),
     ],
   });
+}
+
+function buildSingleExperienceParagraphs(
+  exp: CvExperience,
+  cv: CvData,
+  accentHex: string,
+  font: string,
+  spacingScale: number,
+  typo: DocxTypoSizes,
+  charsPerLine: number
+): { paragraphs: Paragraph[]; estTwips: number } {
+  const out: Paragraph[] = [];
+  let estTwips = 0;
+  const validHighlights = (exp.highlights || []).map((h) => h.trim()).filter(Boolean);
+  const hasMetaLine = Boolean(exp.period || exp.location);
+
+  const roleCompanyText = [exp.role, exp.company].filter(Boolean).join(' — ');
+  out.push(
+    new Paragraph({
+      keepNext: hasMetaLine || validHighlights.length > 0,
+      keepLines: true,
+      spacing: { before: sc(105, spacingScale), after: sc(30, spacingScale) },
+      children: [
+        ...(exp.role
+          ? [
+              new TextRun({
+                text: exp.role,
+                bold: true,
+                size: typo.expTitleHp,
+                color: '0F172A',
+                font,
+              }),
+            ]
+          : []),
+        ...(exp.company
+          ? [
+              new TextRun({
+                text: exp.role ? ` — ${exp.company}` : exp.company,
+                bold: true,
+                size: typo.bodyHp,
+                color: accentHex,
+                font,
+              }),
+            ]
+          : []),
+      ],
+    })
+  );
+  estTwips += estimateTextTwips(
+    roleCompanyText,
+    typo.expTitleHp,
+    240,
+    charsPerLine,
+    sc(105, spacingScale),
+    sc(30, spacingScale)
+  );
+
+  if (hasMetaLine) {
+    const metaText = [
+      exp.period ? formatCvPeriodForFormat(exp.period, cv) : '',
+      exp.location,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    out.push(
+      new Paragraph({
+        keepNext: validHighlights.length > 0,
+        keepLines: true,
+        spacing: { after: sc(45, spacingScale) },
+        children: [
+          new TextRun({
+            text: metaText,
+            italics: true,
+            size: typo.metaHp,
+            color: '64748B',
+            font,
+          }),
+        ],
+      })
+    );
+    estTwips += estimateTextTwips(metaText, typo.metaHp, 240, charsPerLine, 0, sc(45, spacingScale));
+  }
+
+  validHighlights.forEach((h, idx) => {
+    out.push(
+      new Paragraph({
+        bullet: { level: 0 },
+        keepLines: true,
+        // Keep title + meta + at least first 2 highlights together; allow splitting long lists cleanly afterwards
+        keepNext: idx === 0 && validHighlights.length > 1,
+        spacing: { after: sc(35, spacingScale), line: typo.lineSpacing },
+        children: [
+          new TextRun({
+            text: h,
+            size: typo.bodyHp,
+            color: '334155',
+            font,
+          }),
+        ],
+      })
+    );
+    estTwips += estimateTextTwips(
+      h,
+      typo.bodyHp,
+      typo.lineSpacing,
+      Math.max(20, charsPerLine - 4),
+      0,
+      sc(35, spacingScale)
+    );
+  });
+
+  return { paragraphs: out, estTwips };
+}
+
+function buildSingleEducationParagraphs(
+  edu: CvEducation,
+  cv: CvData,
+  accentHex: string,
+  font: string,
+  spacingScale: number,
+  typo: DocxTypoSizes,
+  charsPerLine: number
+): { paragraphs: Paragraph[]; estTwips: number } {
+  const out: Paragraph[] = [];
+  let estTwips = 0;
+  const hasDetails = Boolean(edu.period || edu.details);
+  const titleText = [edu.degree, edu.school].filter(Boolean).join(' — ');
+
+  out.push(
+    new Paragraph({
+      keepNext: hasDetails,
+      keepLines: true,
+      spacing: { before: sc(85, spacingScale), after: sc(30, spacingScale) },
+      children: [
+        ...(edu.degree
+          ? [
+              new TextRun({
+                text: edu.degree,
+                bold: true,
+                size: typo.expTitleHp,
+                color: '0F172A',
+                font,
+              }),
+            ]
+          : []),
+        ...(edu.school
+          ? [
+              new TextRun({
+                text: edu.degree ? ` — ${edu.school}` : edu.school,
+                size: typo.bodyHp,
+                color: accentHex,
+                bold: true,
+                font,
+              }),
+            ]
+          : []),
+      ],
+    })
+  );
+  estTwips += estimateTextTwips(
+    titleText,
+    typo.expTitleHp,
+    240,
+    charsPerLine,
+    sc(85, spacingScale),
+    sc(30, spacingScale)
+  );
+
+  if (hasDetails) {
+    const detailsText = [
+      edu.period ? formatCvPeriodForFormat(edu.period, cv) : '',
+      edu.details,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    out.push(
+      new Paragraph({
+        keepLines: true,
+        spacing: { after: sc(45, spacingScale) },
+        children: [
+          new TextRun({
+            text: detailsText,
+            size: typo.metaHp,
+            color: '64748B',
+            font,
+          }),
+        ],
+      })
+    );
+    estTwips += estimateTextTwips(
+      detailsText,
+      typo.metaHp,
+      240,
+      charsPerLine,
+      0,
+      sc(45, spacingScale)
+    );
+  }
+
+  return { paragraphs: out, estTwips };
+}
+
+function buildSingleProjectParagraphs(
+  proj: CvProject,
+  cv: CvData,
+  accentHex: string,
+  font: string,
+  spacingScale: number,
+  typo: DocxTypoSizes,
+  charsPerLine: number
+): { paragraphs: Paragraph[]; estTwips: number } {
+  const out: Paragraph[] = [];
+  let estTwips = 0;
+  const fmtPeriod = proj.period ? formatCvPeriodForFormat(proj.period, cv) : '';
+  const headText = [proj.title, proj.role, fmtPeriod].filter(Boolean).join(' — ');
+
+  out.push(
+    new Paragraph({
+      keepNext: Boolean(proj.description),
+      keepLines: true,
+      spacing: { before: sc(80, spacingScale), after: sc(30, spacingScale) },
+      children: [
+        ...(proj.title
+          ? [
+              new TextRun({
+                text: proj.title,
+                bold: true,
+                size: typo.expTitleHp,
+                color: '0F172A',
+                font,
+              }),
+            ]
+          : []),
+        ...(proj.role
+          ? [
+              new TextRun({
+                text: proj.title ? ` — ${proj.role}` : proj.role,
+                size: typo.bodyHp,
+                color: accentHex,
+                font,
+              }),
+            ]
+          : []),
+        ...(fmtPeriod
+          ? [new TextRun({ text: ` (${fmtPeriod})`, size: typo.metaHp, color: '64748B', font })]
+          : []),
+      ],
+    })
+  );
+  estTwips += estimateTextTwips(
+    headText,
+    typo.expTitleHp,
+    240,
+    charsPerLine,
+    sc(80, spacingScale),
+    sc(30, spacingScale)
+  );
+
+  if (proj.description) {
+    out.push(
+      new Paragraph({
+        keepLines: true,
+        spacing: { after: sc(55, spacingScale), line: typo.lineSpacing },
+        children: [
+          new TextRun({ text: proj.description, size: typo.bodyHp, color: '334155', font }),
+        ],
+      })
+    );
+    estTwips += estimateTextTwips(
+      proj.description,
+      typo.bodyHp,
+      typo.lineSpacing,
+      charsPerLine,
+      0,
+      sc(55, spacingScale)
+    );
+  }
+
+  return { paragraphs: out, estTwips };
 }
 
 function buildExperienceParagraphs(
@@ -112,85 +414,10 @@ function buildExperienceParagraphs(
       spacingScale
     )
   );
-
   for (const exp of valid) {
-    const validHighlights = (exp.highlights || []).map((h) => h.trim()).filter(Boolean);
-    const hasMetaLine = Boolean(exp.period || exp.location);
-
     out.push(
-      new Paragraph({
-        keepNext: hasMetaLine || validHighlights.length > 0,
-        keepLines: true,
-        spacing: { before: sc(110, spacingScale), after: sc(30, spacingScale) },
-        children: [
-          ...(exp.role
-            ? [
-                new TextRun({
-                  text: exp.role,
-                  bold: true,
-                  size: typo.expTitleHp,
-                  color: '0F172A',
-                  font,
-                }),
-              ]
-            : []),
-          ...(exp.company
-            ? [
-                new TextRun({
-                  text: exp.role ? ` — ${exp.company}` : exp.company,
-                  bold: true,
-                  size: typo.bodyHp,
-                  color: accentHex,
-                  font,
-                }),
-              ]
-            : []),
-        ],
-      })
+      ...buildSingleExperienceParagraphs(exp, cv, accentHex, font, spacingScale, typo, 74).paragraphs
     );
-
-    if (hasMetaLine) {
-      out.push(
-        new Paragraph({
-          keepNext: validHighlights.length > 0,
-          keepLines: true,
-          spacing: { after: sc(50, spacingScale) },
-          children: [
-            new TextRun({
-              text: [
-                exp.period ? formatCvPeriodForFormat(exp.period, cv) : '',
-                exp.location,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-              italics: true,
-              size: typo.metaHp,
-              color: '64748B',
-              font,
-            }),
-          ],
-        })
-      );
-    }
-
-    validHighlights.forEach((h, idx) => {
-      out.push(
-        new Paragraph({
-          bullet: { level: 0 },
-          keepLines: true,
-          keepNext: idx === 0 && validHighlights.length > 1,
-          spacing: { after: sc(35, spacingScale), line: typo.lineSpacing },
-          children: [
-            new TextRun({
-              text: h,
-              size: typo.bodyHp,
-              color: '334155',
-              font,
-            }),
-          ],
-        })
-      );
-    });
   }
   return out;
 }
@@ -213,59 +440,9 @@ function buildEducationParagraphs(
     buildSectionHeading(headings.education, accentHex, accentHex, font, typo.headingHp, spacingScale)
   );
   for (const edu of valid) {
-    const hasDetails = Boolean(edu.period || edu.details);
     out.push(
-      new Paragraph({
-        keepNext: hasDetails,
-        keepLines: true,
-        spacing: { before: sc(90, spacingScale), after: sc(30, spacingScale) },
-        children: [
-          ...(edu.degree
-            ? [
-                new TextRun({
-                  text: edu.degree,
-                  bold: true,
-                  size: typo.expTitleHp,
-                  color: '0F172A',
-                  font,
-                }),
-              ]
-            : []),
-          ...(edu.school
-            ? [
-                new TextRun({
-                  text: edu.degree ? ` — ${edu.school}` : edu.school,
-                  size: typo.bodyHp,
-                  color: accentHex,
-                  bold: true,
-                  font,
-                }),
-              ]
-            : []),
-        ],
-      })
+      ...buildSingleEducationParagraphs(edu, cv, accentHex, font, spacingScale, typo, 74).paragraphs
     );
-    if (hasDetails) {
-      out.push(
-        new Paragraph({
-          keepLines: true,
-          spacing: { after: sc(50, spacingScale) },
-          children: [
-            new TextRun({
-              text: [
-                edu.period ? formatCvPeriodForFormat(edu.period, cv) : '',
-                edu.details,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-              size: typo.metaHp,
-              color: '64748B',
-              font,
-            }),
-          ],
-        })
-      );
-    }
   }
   return out;
 }
@@ -293,51 +470,9 @@ function buildProjectsParagraphs(
     )
   );
   for (const proj of valid) {
-    const fmtPeriod = proj.period ? formatCvPeriodForFormat(proj.period, cv) : '';
     out.push(
-      new Paragraph({
-        keepNext: Boolean(proj.description),
-        keepLines: true,
-        spacing: { before: sc(80, spacingScale), after: sc(30, spacingScale) },
-        children: [
-          ...(proj.title
-            ? [
-                new TextRun({
-                  text: proj.title,
-                  bold: true,
-                  size: typo.expTitleHp,
-                  color: '0F172A',
-                  font,
-                }),
-              ]
-            : []),
-          ...(proj.role
-            ? [
-                new TextRun({
-                  text: proj.title ? ` — ${proj.role}` : proj.role,
-                  size: typo.bodyHp,
-                  color: accentHex,
-                  font,
-                }),
-              ]
-            : []),
-          ...(fmtPeriod
-            ? [new TextRun({ text: ` (${fmtPeriod})`, size: typo.metaHp, color: '64748B', font })]
-            : []),
-        ],
-      })
+      ...buildSingleProjectParagraphs(proj, cv, accentHex, font, spacingScale, typo, 74).paragraphs
     );
-    if (proj.description) {
-      out.push(
-        new Paragraph({
-          keepLines: true,
-          spacing: { after: sc(60, spacingScale), line: typo.lineSpacing },
-          children: [
-            new TextRun({ text: proj.description, size: typo.bodyHp, color: '334155', font }),
-          ],
-        })
-      );
-    }
   }
   return out;
 }
@@ -381,32 +516,40 @@ function buildMetaParagraphs(
   typo: DocxTypoSizes,
   headings: CvSectionHeadings,
   hideSkillBars: boolean,
-  asList = false
-): Paragraph[] {
+  asList = false,
+  inSidebar = false
+): { paragraphs: Paragraph[]; estTwips: number } {
   const out: Paragraph[] = [];
+  let estTwips = 0;
+  const headHp = inSidebar ? typo.sbHeadingHp : typo.headingHp;
+  const charsPerLine = inSidebar ? 34 : 74;
+  const headingTwips = sc(180, spacingScale) + sc(75, spacingScale) + 280;
 
   if (cv.skills && cv.skills.length > 0) {
     out.push(
-      buildSectionHeading(headings.skills, headingHex, borderHex, font, typo.headingHp, spacingScale)
+      buildSectionHeading(headings.skills, headingHex, borderHex, font, headHp, spacingScale)
     );
+    estTwips += headingTwips;
     if (asList || hideSkillBars) {
       for (const s of cv.skills) {
         out.push(
           new Paragraph({
             keepLines: true,
-            spacing: { after: sc(40, spacingScale) },
+            spacing: { after: sc(35, spacingScale) },
             children: [new TextRun({ text: `• ${s}`, size: typo.metaHp, color: bodyHex, font })],
           })
         );
+        estTwips += estimateTextTwips(`• ${s}`, typo.metaHp, 240, charsPerLine, 0, sc(35, spacingScale));
       }
     } else {
+      const joined = cv.skills.join('  •  ');
       out.push(
         new Paragraph({
           keepLines: true,
-          spacing: { after: sc(90, spacingScale), line: typo.lineSpacing },
+          spacing: { after: sc(85, spacingScale), line: typo.lineSpacing },
           children: [
             new TextRun({
-              text: cv.skills.join('  •  '),
+              text: joined,
               size: typo.metaHp,
               color: bodyHex,
               font,
@@ -414,13 +557,22 @@ function buildMetaParagraphs(
           ],
         })
       );
+      estTwips += estimateTextTwips(
+        joined,
+        typo.metaHp,
+        typo.lineSpacing,
+        charsPerLine,
+        0,
+        sc(85, spacingScale)
+      );
     }
   }
 
   if (cv.languages && cv.languages.length > 0) {
     out.push(
-      buildSectionHeading(headings.languages, headingHex, borderHex, font, typo.headingHp, spacingScale)
+      buildSectionHeading(headings.languages, headingHex, borderHex, font, headHp, spacingScale)
     );
+    estTwips += headingTwips;
     const gaugeColor = bodyHex === 'F1F5F9' ? 'E2E8F0' : headingHex;
     for (const rawLang of cv.languages) {
       const { display, dots, hasLevel } = formatLanguageDisplayLabel(rawLang);
@@ -452,20 +604,30 @@ function buildMetaParagraphs(
           ],
         })
       );
+      estTwips += estimateTextTwips(
+        `${display}${dotBar}`,
+        typo.metaHp,
+        240,
+        charsPerLine,
+        0,
+        sc(35, spacingScale)
+      );
     }
   }
 
   if (cv.qualities && cv.qualities.length > 0) {
     out.push(
-      buildSectionHeading(headings.qualities, headingHex, borderHex, font, typo.headingHp, spacingScale)
+      buildSectionHeading(headings.qualities, headingHex, borderHex, font, headHp, spacingScale)
     );
+    estTwips += headingTwips;
+    const joined = cv.qualities.join('  •  ');
     out.push(
       new Paragraph({
         keepLines: true,
-        spacing: { after: sc(80, spacingScale) },
+        spacing: { after: sc(75, spacingScale) },
         children: [
           new TextRun({
-            text: cv.qualities.join('  •  '),
+            text: joined,
             size: typo.metaHp,
             color: bodyHex,
             font,
@@ -473,6 +635,7 @@ function buildMetaParagraphs(
         ],
       })
     );
+    estTwips += estimateTextTwips(joined, typo.metaHp, 240, charsPerLine, 0, sc(75, spacingScale));
   }
 
   if (cv.certifications && cv.certifications.length > 0) {
@@ -482,18 +645,100 @@ function buildMetaParagraphs(
         headingHex,
         borderHex,
         font,
-        typo.headingHp,
+        headHp,
         spacingScale
       )
     );
+    estTwips += headingTwips;
+    const certTitleHex = inSidebar ? headingHex : '0F172A';
+    const certOrgHex = inSidebar ? bodyHex : headingHex;
+    const certDateHex = inSidebar ? bodyHex : '64748B';
+    const certDateHp = Math.max(15, typo.metaHp - 2);
+
     for (const cert of cv.certifications) {
+      const parsed = parseCertificationEntry(cert);
+      const titleText = parsed.title || cert;
+      const issuerText = parsed.issuer;
+      const dateText = parsed.date ? formatCvPeriodForFormat(parsed.date, cv) : '';
+      const hasSubLines = Boolean(issuerText || dateText);
+
       out.push(
         new Paragraph({
+          keepNext: hasSubLines,
           keepLines: true,
-          spacing: { after: sc(35, spacingScale) },
-          children: [new TextRun({ text: `• ${cert}`, size: typo.metaHp, color: bodyHex, font })],
+          spacing: { after: hasSubLines ? sc(16, spacingScale) : sc(45, spacingScale) },
+          children: [
+            new TextRun({
+              text: `• ${titleText}`,
+              bold: true,
+              size: typo.metaHp,
+              color: certTitleHex,
+              font,
+            }),
+          ],
         })
       );
+      estTwips += estimateTextTwips(
+        `• ${titleText}`,
+        typo.metaHp,
+        240,
+        charsPerLine,
+        0,
+        hasSubLines ? sc(16, spacingScale) : sc(45, spacingScale)
+      );
+
+      if (issuerText) {
+        out.push(
+          new Paragraph({
+            keepNext: Boolean(dateText),
+            keepLines: true,
+            indent: { left: 160 },
+            spacing: { after: dateText ? sc(14, spacingScale) : sc(45, spacingScale) },
+            children: [
+              new TextRun({
+                text: issuerText,
+                size: typo.metaHp,
+                color: certOrgHex,
+                font,
+              }),
+            ],
+          })
+        );
+        estTwips += estimateTextTwips(
+          issuerText,
+          typo.metaHp,
+          240,
+          Math.max(20, charsPerLine - 3),
+          0,
+          dateText ? sc(14, spacingScale) : sc(45, spacingScale)
+        );
+      }
+
+      if (dateText) {
+        out.push(
+          new Paragraph({
+            keepLines: true,
+            indent: { left: 160 },
+            spacing: { after: sc(45, spacingScale) },
+            children: [
+              new TextRun({
+                text: dateText,
+                size: certDateHp,
+                color: certDateHex,
+                font,
+              }),
+            ],
+          })
+        );
+        estTwips += estimateTextTwips(
+          dateText,
+          certDateHp,
+          240,
+          Math.max(20, charsPerLine - 3),
+          0,
+          sc(45, spacingScale)
+        );
+      }
     }
   }
 
@@ -504,17 +749,19 @@ function buildMetaParagraphs(
         headingHex,
         borderHex,
         font,
-        typo.headingHp,
+        headHp,
         spacingScale
       )
     );
+    estTwips += headingTwips;
+    const joined = cv.interests.join('  ·  ');
     out.push(
       new Paragraph({
         keepLines: true,
-        spacing: { after: sc(80, spacingScale) },
+        spacing: { after: sc(75, spacingScale) },
         children: [
           new TextRun({
-            text: cv.interests.join('  ·  '),
+            text: joined,
             size: typo.metaHp,
             color: bodyHex,
             font,
@@ -522,9 +769,10 @@ function buildMetaParagraphs(
         ],
       })
     );
+    estTwips += estimateTextTwips(joined, typo.metaHp, 240, charsPerLine, 0, sc(75, spacingScale));
   }
 
-  return out;
+  return { paragraphs: out, estTwips };
 }
 
 const NO_BORDERS = {
@@ -551,9 +799,12 @@ export function buildLayoutPreservingDocxDocument(
 
   const density = computeCvDensity(cv);
   const spacingScale = density.docxScale;
+  const bodyHp = hp(density.bodySizePt);
+  const headingHp = hp(density.headingSizePt);
   const typo: DocxTypoSizes = {
-    bodyHp: hp(density.bodySizePt),
-    headingHp: hp(density.headingSizePt), // Strictly selected size + 2 pt
+    bodyHp,
+    headingHp,
+    sbHeadingHp: Math.min(headingHp, bodyHp + 3), // Keep sidebar headings compact so they never crush 1 word/line
     expTitleHp: hp(density.expTitleSizePt),
     metaHp: hp(density.metaSizePt),
     nameHp: hp(density.nameSizePt),
@@ -564,7 +815,7 @@ export function buildLayoutPreservingDocxDocument(
 
   const contacts = [cv.email, cv.phone, cv.location, cv.website].filter(Boolean);
 
-  // TWO-COLUMN LEFT OR RIGHT (Colored Sidebar top-aligned across full row + natural main flow)
+  // TWO-COLUMN LEFT OR RIGHT: Wide ~37% sidebar + full-width main continuation after sidebar finishes!
   if (layoutStyle === 'two-col-left' || layoutStyle === 'two-col-right') {
     const sidebarBgHex = normalizeHex(meta.sidebarBgHex, accentHex);
     const lightText = meta.sidebarTextLight !== false;
@@ -573,6 +824,8 @@ export function buildLayoutPreservingDocxDocument(
     const sbBodyHex = lightText ? 'F1F5F9' : '1E293B';
 
     const sidebarChildren: Paragraph[] = [];
+    let sidebarTwips = 520; // Cell vertical margins
+
     if (layoutStyle === 'two-col-left') {
       sidebarChildren.push(
         new Paragraph({
@@ -589,7 +842,7 @@ export function buildLayoutPreservingDocxDocument(
           ],
         }),
         new Paragraph({
-          spacing: { after: sc(120, spacingScale) },
+          spacing: { after: sc(110, spacingScale) },
           children: [
             new TextRun({
               text: cv.headline || '',
@@ -601,6 +854,9 @@ export function buildLayoutPreservingDocxDocument(
           ],
         })
       );
+      sidebarTwips +=
+        estimateTextTwips(cv.fullName || '', typo.sidebarNameHp, 240, 22, 0, sc(50, spacingScale)) +
+        estimateTextTwips(cv.headline || '', typo.headlineHp, 240, 28, 0, sc(110, spacingScale));
 
       if (contacts.length > 0) {
         sidebarChildren.push(
@@ -609,39 +865,45 @@ export function buildLayoutPreservingDocxDocument(
             sbHeadingHex,
             sbBorderHex,
             font,
-            typo.headingHp,
+            typo.sbHeadingHp,
             spacingScale
           )
         );
+        sidebarTwips += sc(180, spacingScale) + sc(75, spacingScale) + 280;
         for (const c of contacts) {
           sidebarChildren.push(
             new Paragraph({
-              spacing: { after: sc(40, spacingScale) },
+              spacing: { after: sc(35, spacingScale) },
               children: [new TextRun({ text: c, size: typo.metaHp, color: sbBodyHex, font })],
             })
           );
+          sidebarTwips += estimateTextTwips(c, typo.metaHp, 240, 32, 0, sc(35, spacingScale));
         }
       }
     }
 
-    sidebarChildren.push(
-      ...buildMetaParagraphs(
-        cv,
-        font,
-        sbHeadingHex,
-        sbBorderHex,
-        sbBodyHex,
-        spacingScale,
-        typo,
-        headings,
-        formatMeta.hideSkillBars,
-        true
-      )
+    const metaRes = buildMetaParagraphs(
+      cv,
+      font,
+      sbHeadingHex,
+      sbBorderHex,
+      sbBodyHex,
+      spacingScale,
+      typo,
+      headings,
+      formatMeta.hideSkillBars,
+      true,
+      true
     );
+    sidebarChildren.push(...metaRes.paragraphs);
+    sidebarTwips += metaRes.estTwips;
 
-    const mainChildren: Paragraph[] = [];
+    // Build ordered Main Groups so we can pair alongside sidebar and release remainder to 100% full width!
+    const mainGroups: MeasuredParaGroup[] = [];
+    const narrowCpl = Math.max(40, Math.round(52 - (density.bodySizePt - 10) * 2.5));
+
     if (layoutStyle === 'two-col-right') {
-      mainChildren.push(
+      const hdrParas: Paragraph[] = [
         new Paragraph({
           keepNext: true,
           spacing: { after: sc(50, spacingScale) },
@@ -656,7 +918,7 @@ export function buildLayoutPreservingDocxDocument(
           ],
         }),
         new Paragraph({
-          spacing: { after: sc(80, spacingScale) },
+          spacing: { after: sc(75, spacingScale) },
           children: [
             new TextRun({
               text: cv.headline || '',
@@ -666,15 +928,19 @@ export function buildLayoutPreservingDocxDocument(
               font,
             }),
           ],
-        })
-      );
+        }),
+      ];
+      let hdrTwips =
+        estimateTextTwips(cv.fullName || '', typo.nameHp, 240, 36, 0, sc(50, spacingScale)) +
+        estimateTextTwips(cv.headline || '', typo.headlineHp, 240, 46, 0, sc(75, spacingScale));
       if (contacts.length > 0) {
-        mainChildren.push(
+        const contactLine = contacts.join('  •  ');
+        hdrParas.push(
           new Paragraph({
-            spacing: { after: sc(140, spacingScale) },
+            spacing: { after: sc(130, spacingScale) },
             children: [
               new TextRun({
-                text: contacts.join('  •  '),
+                text: contactLine,
                 size: typo.metaHp,
                 color: '475569',
                 font,
@@ -682,11 +948,13 @@ export function buildLayoutPreservingDocxDocument(
             ],
           })
         );
+        hdrTwips += estimateTextTwips(contactLine, typo.metaHp, 240, narrowCpl, 0, sc(130, spacingScale));
       }
+      mainGroups.push({ sectionKey: 'header', paragraphs: hdrParas, estTwips: hdrTwips });
     }
 
     if (cv.summary) {
-      mainChildren.push(
+      const sumParas = [
         buildSectionHeading(
           headings.summary,
           accentHex,
@@ -694,41 +962,218 @@ export function buildLayoutPreservingDocxDocument(
           font,
           typo.headingHp,
           spacingScale
-        )
-      );
-      mainChildren.push(
+        ),
         new Paragraph({
           keepLines: true,
-          spacing: { after: sc(120, spacingScale), line: typo.lineSpacing },
+          spacing: { after: sc(110, spacingScale), line: typo.lineSpacing },
           children: [new TextRun({ text: cv.summary, size: typo.bodyHp, color: '1E293B', font })],
-        })
-      );
+        }),
+      ];
+      const sumTwips =
+        sc(180, spacingScale) +
+        sc(75, spacingScale) +
+        300 +
+        estimateTextTwips(cv.summary, typo.bodyHp, typo.lineSpacing, narrowCpl, 0, sc(110, spacingScale));
+      mainGroups.push({ sectionKey: 'summary', paragraphs: sumParas, estTwips: sumTwips });
     }
 
-    mainChildren.push(
-      ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-      ...buildEducationParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-      ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-      ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, typo)
+    const validExps = (cv.experiences || []).filter(
+      (e) => e.role || e.company || e.period || e.highlights?.some(Boolean)
     );
+    validExps.forEach((exp, idx) => {
+      const built = buildSingleExperienceParagraphs(
+        exp,
+        cv,
+        accentHex,
+        font,
+        spacingScale,
+        typo,
+        narrowCpl
+      );
+      if (idx === 0) {
+        mainGroups.push({
+          sectionKey: 'exp',
+          paragraphs: [
+            buildSectionHeading(
+              headings.experience,
+              accentHex,
+              accentHex,
+              font,
+              typo.headingHp,
+              spacingScale
+            ),
+            ...built.paragraphs,
+          ],
+          estTwips: built.estTwips + sc(180, spacingScale) + sc(75, spacingScale) + 300,
+        });
+      } else {
+        mainGroups.push({ sectionKey: 'exp', paragraphs: built.paragraphs, estTwips: built.estTwips });
+      }
+    });
 
-    const sidebarWidth = isLetter ? 3880 : 3760;
-    const mainWidth = isLetter ? 7520 : 7306;
+    const validEdu = (cv.education || []).filter(
+      (ed) => ed.degree || ed.school || ed.period || ed.details
+    );
+    validEdu.forEach((edu, idx) => {
+      const built = buildSingleEducationParagraphs(
+        edu,
+        cv,
+        accentHex,
+        font,
+        spacingScale,
+        typo,
+        narrowCpl
+      );
+      if (idx === 0) {
+        mainGroups.push({
+          sectionKey: 'edu',
+          paragraphs: [
+            buildSectionHeading(
+              headings.education,
+              accentHex,
+              accentHex,
+              font,
+              typo.headingHp,
+              spacingScale
+            ),
+            ...built.paragraphs,
+          ],
+          estTwips: built.estTwips + sc(180, spacingScale) + sc(75, spacingScale) + 300,
+        });
+      } else {
+        mainGroups.push({ sectionKey: 'edu', paragraphs: built.paragraphs, estTwips: built.estTwips });
+      }
+    });
+
+    const validProj = (cv.projects || []).filter((p) => p.title || p.description || p.role);
+    validProj.forEach((proj, idx) => {
+      const built = buildSingleProjectParagraphs(
+        proj,
+        cv,
+        accentHex,
+        font,
+        spacingScale,
+        typo,
+        narrowCpl
+      );
+      if (idx === 0) {
+        mainGroups.push({
+          sectionKey: 'proj',
+          paragraphs: [
+            buildSectionHeading(
+              headings.projects,
+              accentHex,
+              accentHex,
+              font,
+              typo.headingHp,
+              spacingScale
+            ),
+            ...built.paragraphs,
+          ],
+          estTwips: built.estTwips + sc(180, spacingScale) + sc(75, spacingScale) + 300,
+        });
+      } else {
+        mainGroups.push({
+          sectionKey: 'proj',
+          paragraphs: built.paragraphs,
+          estTwips: built.estTwips,
+        });
+      }
+    });
+
+    if (meta.extraSections && meta.extraSections.length > 0) {
+      const extraParas = buildExtraSectionsParagraphs(
+        meta.extraSections,
+        accentHex,
+        font,
+        spacingScale,
+        typo
+      );
+      if (extraParas.length > 0) {
+        mainGroups.push({
+          sectionKey: 'extra',
+          paragraphs: extraParas,
+          estTwips: extraParas.length * 420,
+        });
+      }
+    }
+
+    const pageHeightTwips = isLetter ? 15840 : 16838;
+    const pageAvailTwips = pageHeightTwips - 840;
+    const totalMainTwips = mainGroups.reduce((s, g) => s + g.estTwips, 0);
+    const hasSmallTwoColTail =
+      totalMainTwips > pageAvailTwips &&
+      totalMainTwips % pageAvailTwips > 0 &&
+      totalMainTwips % pageAvailTwips < pageHeightTwips * 0.15;
+
+    const twoColMarginY = hasSmallTwoColTail ? 300 : 420;
+    const twoColAvailAdjusted = pageHeightTwips - twoColMarginY * 2;
+    const targetTableMainTwips =
+      sidebarTwips <= twoColAvailAdjusted * 0.92 && totalMainTwips <= twoColAvailAdjusted * 0.96
+        ? totalMainTwips // Entire 1-page CV stays cleanly in 2-col table
+        : Math.max(sidebarTwips + 350, Math.min(twoColAvailAdjusted * 0.9, sidebarTwips + 1400));
+
+    const topMainChildren: Paragraph[] = [];
+    const bottomMainChildren: Paragraph[] = [];
+    let accTwips = 460;
+    let splitTriggered = false;
+    let lastTopSection: MeasuredParaGroup['sectionKey'] | null = null;
+
+    for (let i = 0; i < mainGroups.length; i++) {
+      const g = mainGroups[i];
+      if (!splitTriggered && (topMainChildren.length === 0 || accTwips + g.estTwips <= targetTableMainTwips)) {
+        topMainChildren.push(...g.paragraphs);
+        accTwips += g.estTwips;
+        lastTopSection = g.sectionKey;
+      } else {
+        if (!splitTriggered) {
+          splitTriggered = true;
+          // If splitting mid-section, insert clean continuation heading before full-width continuation!
+          if (g.sectionKey === lastTopSection) {
+            const contTitle =
+              g.sectionKey === 'exp'
+                ? headings.experienceCont
+                : g.sectionKey === 'edu'
+                ? headings.educationCont
+                : g.sectionKey === 'proj'
+                ? headings.projectsCont
+                : '';
+            if (contTitle) {
+              bottomMainChildren.push(
+                buildSectionHeading(
+                  contTitle,
+                  accentHex,
+                  accentHex,
+                  font,
+                  typo.headingHp,
+                  spacingScale
+                )
+              );
+            }
+          }
+        }
+        bottomMainChildren.push(...g.paragraphs);
+      }
+    }
+
+    // Wide ~37% sidebar width so headings never crush 1 word per line
+    const sidebarWidth = isLetter ? 4218 : 4094;
+    const mainWidth = isLetter ? 7182 : 6972;
     const totalTableWidth = sidebarWidth + mainWidth;
 
     const sidebarCell = new TableCell({
       width: { size: sidebarWidth, type: WidthType.DXA },
       verticalAlign: VerticalAlign.TOP,
       shading: { type: ShadingType.CLEAR, color: 'auto', fill: sidebarBgHex },
-      margins: { top: 260, bottom: 260, left: 220, right: 220 },
+      margins: { top: hasSmallTwoColTail ? 180 : 240, bottom: hasSmallTwoColTail ? 180 : 240, left: 200, right: 200 },
       children: sidebarChildren.length > 0 ? sidebarChildren : [new Paragraph('')],
     });
 
     const mainCell = new TableCell({
       width: { size: mainWidth, type: WidthType.DXA },
       verticalAlign: VerticalAlign.TOP,
-      margins: { top: 260, bottom: 260, left: 260, right: 200 },
-      children: mainChildren.length > 0 ? mainChildren : [new Paragraph('')],
+      margins: { top: hasSmallTwoColTail ? 180 : 240, bottom: hasSmallTwoColTail ? 180 : 240, left: 250, right: 200 },
+      children: topMainChildren.length > 0 ? topMainChildren : [new Paragraph('')],
     });
 
     const table = new Table({
@@ -748,172 +1193,304 @@ export function buildLayoutPreservingDocxDocument(
           properties: {
             page: {
               size: pageSizeDxa,
-              margin: { top: 420, bottom: 420, left: 420, right: 420 },
+              margin: { top: twoColMarginY, bottom: twoColMarginY, left: 420, right: 420 },
             },
           },
-          children: [table],
+          children: [table, ...bottomMainChildren],
         },
       ],
     });
   }
 
-  // TOP BANNER OR SINGLE COLUMN LAYOUT
-  const children: (Paragraph | Table)[] = [];
+  // TOP BANNER OR SINGLE COLUMN LAYOUT (already full width, zero empty columns, zero forced breaks)
+  const buildSingleOrBannerContent = (effectiveSpacingScale: number) => {
+    const out: (Paragraph | Table)[] = [];
+    let estTwips = 0;
 
-  if (layoutStyle === 'top-banner') {
-    const bannerBg = normalizeHex(meta.sidebarBgHex, accentHex);
-    const bannerWidth = isLetter ? 10800 : 10466;
-    const bannerTable = new Table({
-      width: { size: bannerWidth, type: WidthType.DXA },
-      borders: NO_BORDERS,
-      rows: [
-        new TableRow({
-          cantSplit: true,
-          children: [
-            new TableCell({
-              width: { size: bannerWidth, type: WidthType.DXA },
-              shading: { type: ShadingType.CLEAR, color: 'auto', fill: bannerBg },
-              margins: { top: 240, bottom: 240, left: 280, right: 280 },
-              children: [
-                new Paragraph({
-                  spacing: { after: 50 },
-                  children: [
-                    new TextRun({
-                      text: cv.fullName || '',
-                      bold: true,
-                      size: typo.nameHp,
-                      color: 'FFFFFF',
-                      font,
-                    }),
-                  ],
-                }),
-                new Paragraph({
-                  spacing: { after: 80 },
-                  children: [
-                    new TextRun({
-                      text: cv.headline || '',
-                      bold: true,
-                      size: typo.headlineHp,
-                      color: 'E2E8F0',
-                      font,
-                    }),
-                  ],
-                }),
-                ...(contacts.length > 0
-                  ? [
-                      new Paragraph({
-                        children: [
-                          new TextRun({
-                            text: contacts.join('  •  '),
-                            size: typo.metaHp,
-                            color: 'F1F5F9',
-                            font,
-                          }),
-                        ],
+    if (layoutStyle === 'top-banner') {
+      const bannerBg = normalizeHex(meta.sidebarBgHex, accentHex);
+      const bannerWidth = isLetter ? 10800 : 10466;
+      const bannerTable = new Table({
+        width: { size: bannerWidth, type: WidthType.DXA },
+        borders: NO_BORDERS,
+        rows: [
+          new TableRow({
+            cantSplit: true,
+            children: [
+              new TableCell({
+                width: { size: bannerWidth, type: WidthType.DXA },
+                shading: { type: ShadingType.CLEAR, color: 'auto', fill: bannerBg },
+                margins: {
+                  top: Math.round(240 * Math.min(1, effectiveSpacingScale)),
+                  bottom: Math.round(240 * Math.min(1, effectiveSpacingScale)),
+                  left: 280,
+                  right: 280,
+                },
+                children: [
+                  new Paragraph({
+                    spacing: { after: 50 },
+                    children: [
+                      new TextRun({
+                        text: cv.fullName || '',
+                        bold: true,
+                        size: typo.nameHp,
+                        color: 'FFFFFF',
+                        font,
                       }),
-                    ]
-                  : []),
-              ],
+                    ],
+                  }),
+                  new Paragraph({
+                    spacing: { after: 80 },
+                    children: [
+                      new TextRun({
+                        text: cv.headline || '',
+                        bold: true,
+                        size: typo.headlineHp,
+                        color: 'E2E8F0',
+                        font,
+                      }),
+                    ],
+                  }),
+                  ...(contacts.length > 0
+                    ? [
+                        new Paragraph({
+                          children: [
+                            new TextRun({
+                              text: contacts.join('  •  '),
+                              size: typo.metaHp,
+                              color: 'F1F5F9',
+                              font,
+                            }),
+                          ],
+                        }),
+                      ]
+                    : []),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+      out.push(bannerTable);
+      out.push(
+        new Paragraph({ spacing: { after: sc(60, effectiveSpacingScale) }, children: [] })
+      );
+      estTwips += 1700;
+    } else {
+      out.push(
+        new Paragraph({
+          alignment: AlignmentType.LEFT,
+          keepNext: true,
+          spacing: { after: sc(60, effectiveSpacingScale) },
+          children: [
+            new TextRun({
+              text: cv.fullName || '',
+              bold: true,
+              size: typo.nameHp,
+              color: '0F172A',
+              font,
             }),
           ],
         }),
-      ],
-    });
-    children.push(bannerTable);
-    children.push(new Paragraph({ spacing: { after: sc(60, spacingScale) }, children: [] }));
-  } else {
-    children.push(
-      new Paragraph({
-        alignment: AlignmentType.LEFT,
-        keepNext: true,
-        spacing: { after: sc(60, spacingScale) },
-        children: [
-          new TextRun({
-            text: cv.fullName || '',
-            bold: true,
-            size: typo.nameHp,
-            color: '0F172A',
-            font,
-          }),
-        ],
-      }),
-      new Paragraph({
-        keepNext: true,
-        spacing: { after: sc(90, spacingScale) },
-        children: [
-          new TextRun({
-            text: cv.headline || '',
-            bold: true,
-            size: typo.headlineHp,
-            color: accentHex,
-            font,
-          }),
-        ],
-      })
-    );
-    if (contacts.length > 0) {
-      children.push(
         new Paragraph({
-          spacing: { after: sc(160, spacingScale) },
-          border: {
-            bottom: {
-              color: accentHex,
-              space: 6,
-              style: BorderStyle.SINGLE,
-              size: 12,
-            },
-          },
+          keepNext: true,
+          spacing: { after: sc(90, effectiveSpacingScale) },
           children: [
             new TextRun({
-              text: contacts.join('  •  '),
-              size: typo.metaHp,
-              color: '475569',
+              text: cv.headline || '',
+              bold: true,
+              size: typo.headlineHp,
+              color: accentHex,
               font,
             }),
           ],
         })
       );
+      estTwips +=
+        estimateTextTwips(cv.fullName || '', typo.nameHp, 240, 48, 0, sc(60, effectiveSpacingScale)) +
+        estimateTextTwips(cv.headline || '', typo.headlineHp, 240, 62, 0, sc(90, effectiveSpacingScale));
+      if (contacts.length > 0) {
+        const contactLine = contacts.join('  •  ');
+        out.push(
+          new Paragraph({
+            spacing: { after: sc(150, effectiveSpacingScale) },
+            border: {
+              bottom: {
+                color: accentHex,
+                space: 6,
+                style: BorderStyle.SINGLE,
+                size: 12,
+              },
+            },
+            children: [
+              new TextRun({
+                text: contactLine,
+                size: typo.metaHp,
+                color: '475569',
+                font,
+              }),
+            ],
+          })
+        );
+        estTwips += estimateTextTwips(
+          contactLine,
+          typo.metaHp,
+          240,
+          74,
+          0,
+          sc(150, effectiveSpacingScale)
+        );
+      }
     }
-  }
 
-  if (cv.summary) {
-    children.push(
-      buildSectionHeading(
-        headings.summary,
-        accentHex,
-        accentHex,
-        font,
-        typo.headingHp,
-        spacingScale
-      )
-    );
-    children.push(
-      new Paragraph({
-        keepLines: true,
-        spacing: { after: sc(120, spacingScale), line: typo.lineSpacing },
-        children: [new TextRun({ text: cv.summary, size: typo.bodyHp, color: '1E293B', font })],
-      })
-    );
-  }
+    if (cv.summary) {
+      out.push(
+        buildSectionHeading(
+          headings.summary,
+          accentHex,
+          accentHex,
+          font,
+          typo.headingHp,
+          effectiveSpacingScale
+        )
+      );
+      out.push(
+        new Paragraph({
+          keepLines: true,
+          spacing: { after: sc(110, effectiveSpacingScale), line: typo.lineSpacing },
+          children: [new TextRun({ text: cv.summary, size: typo.bodyHp, color: '1E293B', font })],
+        })
+      );
+      estTwips +=
+        sc(180, effectiveSpacingScale) +
+        sc(75, effectiveSpacingScale) +
+        280 +
+        estimateTextTwips(
+          cv.summary,
+          typo.bodyHp,
+          typo.lineSpacing,
+          74,
+          0,
+          sc(110, effectiveSpacingScale)
+        );
+    }
 
-  children.push(
-    ...buildExperienceParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-    ...buildEducationParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-    ...buildProjectsParagraphs(cv, accentHex, font, spacingScale, typo, headings),
-    ...buildMetaParagraphs(
+    const expParas = buildExperienceParagraphs(
+      cv,
+      accentHex,
+      font,
+      effectiveSpacingScale,
+      typo,
+      headings
+    );
+    const eduParas = buildEducationParagraphs(
+      cv,
+      accentHex,
+      font,
+      effectiveSpacingScale,
+      typo,
+      headings
+    );
+    const projParas = buildProjectsParagraphs(
+      cv,
+      accentHex,
+      font,
+      effectiveSpacingScale,
+      typo,
+      headings
+    );
+    const metaRes = buildMetaParagraphs(
       cv,
       font,
       accentHex,
       accentHex,
       '1E293B',
-      spacingScale,
+      effectiveSpacingScale,
       typo,
       headings,
       formatMeta.hideSkillBars,
+      false,
       false
-    ),
-    ...buildExtraSectionsParagraphs(meta.extraSections, accentHex, font, spacingScale, typo)
-  );
+    );
+    const extraParas = buildExtraSectionsParagraphs(
+      meta.extraSections,
+      accentHex,
+      font,
+      effectiveSpacingScale,
+      typo
+    );
+
+    out.push(...expParas, ...eduParas, ...projParas, ...metaRes.paragraphs, ...extraParas);
+
+    const validExps = (cv.experiences || []).filter(
+      (e) => e.role || e.company || e.period || e.highlights?.some(Boolean)
+    );
+    if (validExps.length > 0) {
+      estTwips += sc(180, effectiveSpacingScale) + sc(75, effectiveSpacingScale) + 280;
+      for (const e of validExps) {
+        estTwips += buildSingleExperienceParagraphs(
+          e,
+          cv,
+          accentHex,
+          font,
+          effectiveSpacingScale,
+          typo,
+          74
+        ).estTwips;
+      }
+    }
+    const validEdus = (cv.education || []).filter(
+      (ed) => ed.degree || ed.school || ed.period || ed.details
+    );
+    if (validEdus.length > 0) {
+      estTwips += sc(180, effectiveSpacingScale) + sc(75, effectiveSpacingScale) + 280;
+      for (const ed of validEdus) {
+        estTwips += buildSingleEducationParagraphs(
+          ed,
+          cv,
+          accentHex,
+          font,
+          effectiveSpacingScale,
+          typo,
+          74
+        ).estTwips;
+      }
+    }
+    const validProjs = (cv.projects || []).filter((p) => p.title || p.description || p.role);
+    if (validProjs.length > 0) {
+      estTwips += sc(180, effectiveSpacingScale) + sc(75, effectiveSpacingScale) + 280;
+      for (const pr of validProjs) {
+        estTwips += buildSingleProjectParagraphs(
+          pr,
+          cv,
+          accentHex,
+          font,
+          effectiveSpacingScale,
+          typo,
+          74
+        ).estTwips;
+      }
+    }
+    estTwips += metaRes.estTwips + extraParas.length * 380;
+
+    return { children: out, estTwips };
+  };
+
+  const singlePageHeightTwips = isLetter ? 15840 : 16838;
+  const defaultAvailTwips = singlePageHeightTwips - 1280;
+  const initialDoc = buildSingleOrBannerContent(spacingScale);
+  const initialOverflowRatio =
+    initialDoc.estTwips > defaultAvailTwips
+      ? (initialDoc.estTwips % defaultAvailTwips) / singlePageHeightTwips
+      : 0;
+
+  // Never leave a tiny <15% orphan last page: tighten spacing & margins gently while keeping font size intact
+  const shouldCompactSingleOrBanner =
+    initialOverflowRatio > 0 && initialOverflowRatio < 0.15;
+  const finalSingleResult = shouldCompactSingleOrBanner
+    ? buildSingleOrBannerContent(Math.max(0.58, spacingScale * 0.72))
+    : initialDoc;
+  const singleMarginY = shouldCompactSingleOrBanner ? 440 : 640;
 
   return new Document({
     sections: [
@@ -921,10 +1498,10 @@ export function buildLayoutPreservingDocxDocument(
         properties: {
           page: {
             size: pageSizeDxa,
-            margin: { top: 680, bottom: 680, left: 720, right: 720 },
+            margin: { top: singleMarginY, bottom: singleMarginY, left: 680, right: 680 },
           },
         },
-        children,
+        children: finalSingleResult.children,
       },
     ],
   });

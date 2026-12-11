@@ -6,6 +6,7 @@ import type {
   CvTemplate,
   InternationalZone,
 } from '../types/cv.ts';
+import { resolveEffectiveHeadingLanguage } from './cvContentRules.ts';
 
 export const CV_FORMAT_PHOTO_NOTICE =
   "Les CV pour le Canada et les pays anglophones n'incluent généralement pas de photo.";
@@ -13,6 +14,7 @@ export const CV_FORMAT_PHOTO_NOTICE =
 export interface NormalizedCvFormat {
   cvFormat: CvFormat;
   cvLanguage: CvLanguage;
+  headingLanguage: CvLanguage;
   internationalZone: InternationalZone;
   pageFormat: CvPageFormat;
   isNorthAmericaOrEn: boolean;
@@ -49,10 +51,12 @@ export function normalizeCvFormat(cv?: Partial<CvData> | null): NormalizedCvForm
   }
 
   const isNorthAmericaOrEn = cvFormat === 'canada' || cvFormat === 'international_en';
+  const headingLanguage = resolveEffectiveHeadingLanguage(cv);
 
   return {
     cvFormat,
     cvLanguage,
+    headingLanguage,
     internationalZone,
     pageFormat,
     isNorthAmericaOrEn,
@@ -86,7 +90,7 @@ export interface CvSectionHeadings {
 
 export function getCvSectionHeadings(cv?: Partial<CvData> | null): CvSectionHeadings {
   const meta = normalizeCvFormat(cv);
-  if (meta.cvLanguage === 'en') {
+  if (meta.headingLanguage === 'en') {
     return {
       contact: 'Contact',
       summary: 'Professional Summary',
@@ -214,9 +218,10 @@ export function formatCvPeriodForFormat(period: string, cv?: Partial<CvData> | n
   if (!raw) return '';
   const meta = normalizeCvFormat(cv);
   if (meta.cvFormat === 'fr_afrique') return raw;
+  if (meta.headingLanguage === 'fr' && meta.cvFormat === 'international_en') return raw;
 
   let formatted = raw;
-  if (meta.cvLanguage === 'en') {
+  if (meta.headingLanguage === 'en') {
     formatted = formatted.replace(/\b(\d{1,2})\/(\d{4})\b/g, (_m, mm, yyyy) => {
       const idx = Number(mm) - 1;
       if (idx >= 0 && idx < 12) return `${EN_MONTH_SHORT[idx]} ${yyyy}`;
