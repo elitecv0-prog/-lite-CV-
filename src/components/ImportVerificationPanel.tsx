@@ -28,6 +28,13 @@ function splitCommaOrLineList(raw: string): string[] {
     .filter(Boolean);
 }
 
+function splitLineOnlyList(raw: string): string[] {
+  return raw
+    .split(/\n/)
+    .map((s) => stripImportedBulletPrefix(s))
+    .filter(Boolean);
+}
+
 interface ImportVerificationPanelProps {
   initialCv: CvData;
   sourceName: string;
@@ -43,7 +50,7 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
 }) => {
   const [cv, setCv] = useState<CvData>(initialCv);
   const [skillsText, setSkillsText] = useState<string>(initialCv.skills.join(', '));
-  const [certsText, setCertsText] = useState<string>(initialCv.certifications.join(', '));
+  const [certsText, setCertsText] = useState<string>(initialCv.certifications.join('\n'));
   const [interestsText, setInterestsText] = useState<string>((initialCv.interests || []).join(', '));
   const [languageRows, setLanguageRows] = useState<LanguageEntry[]>(() => {
     const rows = buildLanguageRowsFromCv(initialCv.languages);
@@ -61,7 +68,7 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
       .map((row) => formatLanguageEntry(row))
       .filter(Boolean);
 
-    const cleanCerts = splitCommaOrLineList(certsText);
+    const cleanCerts = splitLineOnlyList(certsText);
     const cleanInterests = splitCommaOrLineList(interestsText);
 
     const cleanExperiences = (cv.experiences || [])
@@ -603,17 +610,17 @@ export const ImportVerificationPanel: React.FC<ImportVerificationPanelProps> = (
         <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[#0F172A] font-display">
-              Certifications (séparées par des virgules)
+              Certifications (une par ligne)
             </h3>
-            {splitCommaOrLineList(certsText).length === 0 && <MissingBadge />}
+            {splitLineOnlyList(certsText).length === 0 && <MissingBadge />}
           </div>
           <textarea
-            rows={2}
+            rows={3}
             value={certsText}
             onChange={(e) => setCertsText(e.target.value)}
             placeholder="Non trouvé, à compléter"
             className={`w-full rounded-xl border px-3 py-2 text-xs sm:text-sm text-[#0F172A] placeholder:text-amber-700/75 focus:bg-white focus:border-[#C9A24D] focus:ring-2 focus:ring-[#C9A24D]/35 outline-none transition-all duration-200 ${
-              splitCommaOrLineList(certsText).length === 0
+              splitLineOnlyList(certsText).length === 0
                 ? 'border-amber-200 bg-amber-50/35'
                 : 'border-slate-200 bg-[#F8FAFC]'
             }`}

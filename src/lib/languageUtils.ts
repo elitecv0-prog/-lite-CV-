@@ -1,16 +1,19 @@
+import type { CvLanguage } from '../types/cv.ts';
+
 export interface LanguageLevelOption {
   value: string;
+  enValue: string;
   dots: number;
   pct: number;
 }
 
 export const LANGUAGE_LEVEL_OPTIONS: readonly LanguageLevelOption[] = [
-  { value: 'Débutant (A1)', dots: 1, pct: 20 },
-  { value: 'Élémentaire (A2)', dots: 2, pct: 35 },
-  { value: 'Intermédiaire (B1)', dots: 3, pct: 55 },
-  { value: 'Intermédiaire avancé (B2)', dots: 4, pct: 72 },
-  { value: 'Courant (C1)', dots: 5, pct: 88 },
-  { value: 'Bilingue / Natif (C2)', dots: 5, pct: 100 },
+  { value: 'Débutant (A1)', enValue: 'Beginner (A1)', dots: 1, pct: 20 },
+  { value: 'Élémentaire (A2)', enValue: 'Elementary (A2)', dots: 2, pct: 35 },
+  { value: 'Intermédiaire (B1)', enValue: 'Intermediate (B1)', dots: 3, pct: 55 },
+  { value: 'Intermédiaire avancé (B2)', enValue: 'Upper-Intermediate (B2)', dots: 4, pct: 72 },
+  { value: 'Courant (C1)', enValue: 'Fluent (C1)', dots: 5, pct: 88 },
+  { value: 'Bilingue / Natif (C2)', enValue: 'Bilingual / Native (C2)', dots: 5, pct: 100 },
 ] as const;
 
 export const LANGUAGE_SUGGESTIONS: readonly string[] = [
@@ -40,7 +43,8 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
   if (!s) return '';
 
   const exact = LANGUAGE_LEVEL_OPTIONS.find(
-    (opt) => opt.value.toLowerCase() === s.toLowerCase()
+    (opt) =>
+      opt.value.toLowerCase() === s.toLowerCase() || opt.enValue.toLowerCase() === s.toLowerCase()
   );
   if (exact) return exact.value;
 
@@ -48,9 +52,11 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
   if (
     /\bc2\b/i.test(s) ||
     lower.includes('bilingue') ||
+    lower.includes('bilingual') ||
     lower.includes('natif') ||
     lower.includes('native') ||
-    lower.includes('maternelle')
+    lower.includes('maternelle') ||
+    lower.includes('mother tongue')
   ) {
     return 'Bilingue / Natif (C2)';
   }
@@ -58,6 +64,7 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     /\bc1\b/i.test(s) ||
     lower.includes('courant') ||
     lower.includes('fluent') ||
+    lower.includes('proficient') ||
     lower.includes('maîtrise') ||
     lower.includes('maitrise')
   ) {
@@ -67,9 +74,13 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     /\bb2\b/i.test(s) ||
     lower.includes('intermédiaire avancé') ||
     lower.includes('intermediaire avance') ||
+    lower.includes('upper-intermediate') ||
+    lower.includes('upper intermediate') ||
+    lower.includes('advanced') ||
     lower.includes('avancé') ||
     lower.includes('avance') ||
-    lower.includes('professionnel')
+    lower.includes('professionnel') ||
+    lower.includes('professional')
   ) {
     return 'Intermédiaire avancé (B2)';
   }
@@ -77,7 +88,9 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     /\bb1\b/i.test(s) ||
     lower.includes('intermédiaire') ||
     lower.includes('intermediaire') ||
+    lower.includes('intermediate') ||
     lower.includes('conversationnel') ||
+    lower.includes('conversational') ||
     lower.includes('moyen')
   ) {
     return 'Intermédiaire (B1)';
@@ -86,7 +99,9 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     /\ba2\b/i.test(s) ||
     lower.includes('élémentaire') ||
     lower.includes('elementaire') ||
+    lower.includes('elementary') ||
     lower.includes('scolaire') ||
+    lower.includes('pre-intermediate') ||
     lower.includes('pré-intermédiaire')
   ) {
     return 'Élémentaire (A2)';
@@ -95,7 +110,9 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
     /\ba1\b/i.test(s) ||
     lower.includes('débutant') ||
     lower.includes('debutant') ||
+    lower.includes('beginner') ||
     lower.includes('notions') ||
+    lower.includes('basic') ||
     lower.includes('basique')
   ) {
     return 'Débutant (A1)';
@@ -104,7 +121,18 @@ export function matchStandardLanguageLevel(rawLevel: string): string {
   return '';
 }
 
-export function parseLanguageString(raw: string): LanguageEntry {
+export function formatStandardLanguageLevelForLang(
+  rawOrStandardLevel: string,
+  lang: CvLanguage = 'fr'
+): string {
+  const matched = matchStandardLanguageLevel(rawOrStandardLevel);
+  if (!matched) return (rawOrStandardLevel || '').trim();
+  const opt = LANGUAGE_LEVEL_OPTIONS.find((o) => o.value === matched);
+  if (!opt) return matched;
+  return lang === 'en' ? opt.enValue : opt.value;
+}
+
+export function parseLanguageString(raw: string, lang: CvLanguage = 'fr'): LanguageEntry {
   const trimmed = (raw || '').trim();
   if (!trimmed) return { name: '', level: '' };
 
@@ -118,7 +146,10 @@ export function parseLanguageString(raw: string): LanguageEntry {
     if (openParens === closeParens) {
       const matchedRight = matchStandardLanguageLevel(right);
       if (matchedRight) {
-        return { name: left, level: matchedRight };
+        return { name: left, level: formatStandardLanguageLevelForLang(matchedRight, lang) };
+      }
+      if (right) {
+        return { name: left, level: right };
       }
     }
   }
@@ -130,7 +161,7 @@ export function parseLanguageString(raw: string): LanguageEntry {
     const inside = parenMatch[2].trim();
     const matchedInside = matchStandardLanguageLevel(inside);
     if (matchedInside) {
-      return { name: baseName, level: matchedInside };
+      return { name: baseName, level: formatStandardLanguageLevelForLang(matchedInside, lang) };
     }
   }
 
@@ -140,8 +171,12 @@ export function parseLanguageString(raw: string): LanguageEntry {
     const tail = words.slice(1).join(' ');
     const matchedTail = matchStandardLanguageLevel(tail);
     if (matchedTail) {
-      if (/^(A1|A2|B1|B2|C1|C2|débutant|debutant|élémentaire|elementaire|intermédiaire|intermediaire|courant|bilingue|natif|maternelle|notions)/i.test(tail)) {
-        return { name: words[0], level: matchedTail };
+      if (
+        /^(A1|A2|B1|B2|C1|C2|débutant|debutant|beginner|élémentaire|elementaire|elementary|intermédiaire|intermediaire|intermediate|upper-intermediate|courant|fluent|bilingue|bilingual|natif|native|maternelle|notions)/i.test(
+          tail
+        )
+      ) {
+        return { name: words[0], level: formatStandardLanguageLevelForLang(matchedTail, lang) };
       }
     }
   }
@@ -155,7 +190,7 @@ export function parseLanguageString(raw: string): LanguageEntry {
       .trim();
     return {
       name: strippedName || trimmed,
-      level: fallbackLevel,
+      level: formatStandardLanguageLevelForLang(fallbackLevel, lang),
     };
   }
 
@@ -195,13 +230,16 @@ export function getLanguageLevelMetrics(levelOrRaw: string): {
   return { dots: 0, pct: 0, hasLevel: false };
 }
 
-export function formatLanguageDisplayLabel(raw: string): {
+export function formatLanguageDisplayLabel(
+  raw: string,
+  lang: CvLanguage = 'fr'
+): {
   display: string;
   dots: number;
   pct: number;
   hasLevel: boolean;
 } {
-  const parsed = parseLanguageString(raw);
+  const parsed = parseLanguageString(raw, lang);
   const display = formatLanguageEntry(parsed) || (raw || '').trim();
   const metrics = getLanguageLevelMetrics(parsed.level || raw);
   return { display, ...metrics };

@@ -14,7 +14,11 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
-import { parseCertificationEntry } from '../lib/cvContentRules';
+import {
+  deduplicateEducationAndCertifications,
+  keepCertificationDateTogether,
+  parseCertificationEntry,
+} from '../lib/cvContentRules';
 import { computeCvDensity } from '../lib/cvDensity';
 import {
   formatCvPeriodForFormat,
@@ -159,9 +163,10 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
     }
   };
 
-  const density = useMemo(() => computeCvDensity(cv), [cv]);
-  const formatMeta = useMemo(() => normalizeCvFormat(cv), [cv]);
-  const headings = useMemo(() => getCvSectionHeadings(cv), [cv]);
+  const normalizedCv = useMemo(() => deduplicateEducationAndCertifications(cv), [cv]);
+  const density = useMemo(() => computeCvDensity(normalizedCv), [normalizedCv]);
+  const formatMeta = useMemo(() => normalizeCvFormat(normalizedCv), [normalizedCv]);
+  const headings = useMemo(() => getCvSectionHeadings(normalizedCv), [normalizedCv]);
   const sheetWidth = formatMeta.pageDimensionsPx.width;
   const sheetHeight = formatMeta.pageDimensionsPx.height;
 
@@ -217,17 +222,29 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
   const contactItems = useMemo(
     () =>
       [
-        cv.email ? { icon: Mail, label: cv.email } : null,
-        cv.phone ? { icon: Phone, label: cv.phone } : null,
-        cv.location ? { icon: MapPin, label: cv.location } : null,
-        cv.website ? { icon: Globe, label: cv.website } : null,
-      ].filter(Boolean) as { icon: React.ComponentType<{ className?: string }>; label: string }[],
-    [cv.email, cv.phone, cv.location, cv.website]
+        normalizedCv.email?.trim()
+          ? { kind: 'email' as const, icon: Mail, label: normalizedCv.email.trim() }
+          : null,
+        normalizedCv.phone?.trim()
+          ? { kind: 'phone' as const, icon: Phone, label: normalizedCv.phone.trim() }
+          : null,
+        normalizedCv.location?.trim()
+          ? { kind: 'location' as const, icon: MapPin, label: normalizedCv.location.trim() }
+          : null,
+        normalizedCv.website?.trim()
+          ? { kind: 'website' as const, icon: Globe, label: normalizedCv.website.trim() }
+          : null,
+      ].filter(Boolean) as {
+        kind: 'email' | 'phone' | 'location' | 'website';
+        icon: React.ComponentType<{ className?: string }>;
+        label: string;
+      }[],
+    [normalizedCv.email, normalizedCv.phone, normalizedCv.location, normalizedCv.website]
   );
 
   const validExperiences = useMemo(
     () =>
-      (cv.experiences || []).filter(
+      (normalizedCv.experiences || []).filter(
         (e) =>
           Boolean(e.role?.trim()) ||
           Boolean(e.company?.trim()) ||
@@ -235,49 +252,49 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
           Boolean(e.location?.trim()) ||
           Boolean(e.highlights?.some((h) => Boolean(h?.trim())))
       ),
-    [cv.experiences]
+    [normalizedCv.experiences]
   );
   const validEducation = useMemo(
     () =>
-      (cv.education || []).filter(
+      (normalizedCv.education || []).filter(
         (ed) =>
           Boolean(ed.degree?.trim()) ||
           Boolean(ed.school?.trim()) ||
           Boolean(ed.period?.trim()) ||
           Boolean(ed.details?.trim())
       ),
-    [cv.education]
+    [normalizedCv.education]
   );
   const validProjects = useMemo(
     () =>
-      (cv.projects || []).filter(
+      (normalizedCv.projects || []).filter(
         (p) =>
           Boolean(p.title?.trim()) ||
           Boolean(p.description?.trim()) ||
           Boolean(p.role?.trim()) ||
           Boolean(p.period?.trim())
       ),
-    [cv.projects]
+    [normalizedCv.projects]
   );
   const validInterests = useMemo(
-    () => (cv.interests || []).map((s) => s.trim()).filter(Boolean),
-    [cv.interests]
+    () => (normalizedCv.interests || []).map((s) => s.trim()).filter(Boolean),
+    [normalizedCv.interests]
   );
   const validQualities = useMemo(
-    () => (cv.qualities || []).map((s) => s.trim()).filter(Boolean),
-    [cv.qualities]
+    () => (normalizedCv.qualities || []).map((s) => s.trim()).filter(Boolean),
+    [normalizedCv.qualities]
   );
   const validCertifications = useMemo(
-    () => (cv.certifications || []).map((s) => s.trim()).filter(Boolean),
-    [cv.certifications]
+    () => (normalizedCv.certifications || []).map((s) => s.trim()).filter(Boolean),
+    [normalizedCv.certifications]
   );
   const validLanguages = useMemo(
-    () => (cv.languages || []).map((s) => s.trim()).filter(Boolean),
-    [cv.languages]
+    () => (normalizedCv.languages || []).map((s) => s.trim()).filter(Boolean),
+    [normalizedCv.languages]
   );
   const validSkills = useMemo(
-    () => (cv.skills || []).map((s) => s.trim()).filter(Boolean),
-    [cv.skills]
+    () => (normalizedCv.skills || []).map((s) => s.trim()).filter(Boolean),
+    [normalizedCv.skills]
   );
 
   const explicitSkillEntries = useMemo(() => {
@@ -1610,7 +1627,7 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
     styleVariant: 'bars' | 'dots' | 'pills' = 'bars'
   ) => {
     if (formatMeta.hideSkillBars) {
-      const { display } = formatLanguageDisplayLabel(rawLang);
+      const { display } = formatLanguageDisplayLabel(rawLang, formatMeta.headingLanguage);
       return (
         <div
           key={idx}
@@ -1631,7 +1648,10 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
       );
     }
 
-    const { display, dots, pct, hasLevel } = formatLanguageDisplayLabel(rawLang);
+    const { display, dots, pct, hasLevel } = formatLanguageDisplayLabel(
+      rawLang,
+      formatMeta.headingLanguage
+    );
     if (styleVariant === 'dots' && !inDarkSidebar) {
       return (
         <div
@@ -1692,9 +1712,108 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
     );
   };
 
+  const renderContactLabel = (
+    item: { kind: 'email' | 'phone' | 'location' | 'website'; label: string },
+    inNarrowCol: boolean,
+    alignRight = false
+  ) => {
+    const clean = item.label.trim();
+    if (item.kind === 'phone') {
+      const phoneSegments = clean.split(/(\s*[/|;\n]+\s*)/).filter(Boolean);
+      const hasMulti = phoneSegments.length > 1;
+      const phoneFontPt = inNarrowCol
+        ? clean.length > 18
+          ? Math.max(7.2, density.metaSizePt - 1.5)
+          : Math.max(7.6, density.metaSizePt - 1)
+        : undefined;
+      if (hasMulti) {
+        return (
+          <span
+            className={`inline-flex flex-wrap gap-x-1 leading-snug min-w-0 ${
+              alignRight ? 'justify-end' : ''
+            }`}
+            style={phoneFontPt ? { fontSize: `${phoneFontPt}pt` } : undefined}
+          >
+            {phoneSegments.map((seg, idx) => (
+              <span key={idx} className="whitespace-nowrap">
+                {seg.trim()}
+              </span>
+            ))}
+          </span>
+        );
+      }
+      return (
+        <span
+          className="whitespace-nowrap leading-snug"
+          style={phoneFontPt ? { fontSize: `${phoneFontPt}pt` } : undefined}
+        >
+          {clean}
+        </span>
+      );
+    }
+
+    if (item.kind === 'email') {
+      const atIdx = clean.indexOf('@');
+      const emailFontPt = inNarrowCol
+        ? clean.length > 28
+          ? Math.max(7.0, density.metaSizePt - 1.8)
+          : clean.length > 22
+          ? Math.max(7.4, density.metaSizePt - 1.4)
+          : Math.max(7.8, density.metaSizePt - 1.0)
+        : undefined;
+      if (atIdx > 0) {
+        const localPart = clean.slice(0, atIdx);
+        const domainPart = clean.slice(atIdx + 1);
+        return (
+          <span
+            className={`inline-flex flex-wrap leading-snug min-w-0 ${alignRight ? 'justify-end' : ''}`}
+            style={emailFontPt ? { fontSize: `${emailFontPt}pt` } : undefined}
+          >
+            <span className="whitespace-nowrap">{localPart}@</span>
+            <span className="whitespace-nowrap">{domainPart}</span>
+          </span>
+        );
+      }
+      return (
+        <span
+          className="whitespace-nowrap leading-snug"
+          style={emailFontPt ? { fontSize: `${emailFontPt}pt` } : undefined}
+        >
+          {clean}
+        </span>
+      );
+    }
+
+    if (item.kind === 'website') {
+      const siteFontPt = inNarrowCol
+        ? clean.length > 26
+          ? Math.max(7.2, density.metaSizePt - 1.5)
+          : Math.max(7.6, density.metaSizePt - 1)
+        : undefined;
+      const segments = clean.split('/');
+      return (
+        <span
+          className="leading-snug break-words min-w-0"
+          style={siteFontPt ? { fontSize: `${siteFontPt}pt` } : undefined}
+        >
+          {segments.map((seg, i) => (
+            <React.Fragment key={i}>
+              {i > 0 && '/'}
+              {i > 0 && <wbr />}
+              {seg}
+            </React.Fragment>
+          ))}
+        </span>
+      );
+    }
+
+    return <span className="leading-snug break-words min-w-0">{clean}</span>;
+  };
+
   const renderSingleCertItem = (cert: string, idx: number, inDarkSidebar: boolean) => {
     const parsed = parseCertificationEntry(cert);
-    const formattedDate = parsed.date ? formatCvPeriodForFormat(parsed.date, cv) : '';
+    const rawFormattedDate = parsed.date ? formatCvPeriodForFormat(parsed.date, normalizedCv) : '';
+    const formattedDate = rawFormattedDate ? keepCertificationDateTogether(rawFormattedDate) : '';
     return (
       <div key={idx} data-cv-item={`cert-${idx}`} className="leading-snug">
         <p
@@ -1724,7 +1843,9 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
         )}
         {formattedDate && (
           <p
-            className={`pl-3 ${inDarkSidebar ? 'text-white/75' : 'text-slate-500'}`}
+            className={`pl-3 ${formattedDate.length <= 26 ? 'whitespace-nowrap ' : ''}${
+              inDarkSidebar ? 'text-white/75' : 'text-slate-500'
+            }`}
             style={badgeTextStyle}
           >
             {formattedDate}
@@ -1932,12 +2053,15 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
                     className="space-y-1.5 text-white/90 border-t border-white/25 pt-3"
                     style={metaTextStyle}
                   >
-                    {contactItems.map(({ icon: Icon, label }, i) => (
-                      <div key={i} className="flex items-start gap-2">
-                        <Icon className="w-3.5 h-3.5 text-white/80 shrink-0 mt-0.5" />
-                        <span className="break-all leading-snug">{label}</span>
-                      </div>
-                    ))}
+                    {contactItems.map((item, i) => {
+                      const Icon = item.icon;
+                      return (
+                        <div key={i} className="flex items-start gap-2 min-w-0">
+                          <Icon className="w-3.5 h-3.5 text-white/80 shrink-0 mt-0.5" />
+                          {renderContactLabel(item, true)}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2339,14 +2463,17 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
           className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-slate-600"
           style={metaTextStyle}
         >
-          {contactItems.map(({ icon: Icon, label }, i) => (
-            <span key={i} className="inline-flex items-center gap-1.5">
-              <span style={{ color: accentColor }}>
-                <Icon className="w-3 h-3" />
+          {contactItems.map((item, i) => {
+            const Icon = item.icon;
+            return (
+              <span key={i} className="inline-flex items-center gap-1.5 min-w-0">
+                <span style={{ color: accentColor }}>
+                  <Icon className="w-3 h-3 shrink-0" />
+                </span>
+                {renderContactLabel(item, false)}
               </span>
-              <span>{label}</span>
-            </span>
-          ))}
+            );
+          })}
         </div>
       )}
     </header>
@@ -2388,12 +2515,15 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
             className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-white/90"
             style={metaTextStyle}
           >
-            {contactItems.map(({ icon: Icon, label }, i) => (
-              <span key={i} className="inline-flex items-center gap-1.5">
-                <Icon className="w-3.5 h-3.5 text-white/80 shrink-0" />
-                <span>{label}</span>
-              </span>
-            ))}
+            {contactItems.map((item, i) => {
+              const Icon = item.icon;
+              return (
+                <span key={i} className="inline-flex items-center gap-1.5 min-w-0">
+                  <Icon className="w-3.5 h-3.5 text-white/80 shrink-0" />
+                  {renderContactLabel(item, false)}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
@@ -2446,31 +2576,37 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
             className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-slate-700"
             style={metaTextStyle}
           >
-            {contactItems.map(({ icon: Icon, label }, i) => (
-              <span key={i} className="inline-flex items-center gap-1.5">
-                <span style={{ color: accentColor }}>
-                  <Icon className="w-3 h-3 shrink-0" />
+            {contactItems.map((item, i) => {
+              const Icon = item.icon;
+              return (
+                <span key={i} className="inline-flex items-center gap-1.5 min-w-0">
+                  <span style={{ color: accentColor }}>
+                    <Icon className="w-3 h-3 shrink-0" />
+                  </span>
+                  {renderContactLabel(item, false)}
                 </span>
-                <span>{label}</span>
-              </span>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
 
       {isSwiss && (
         <div
-          className="col-span-4 text-right text-slate-700 space-y-1"
+          className="col-span-4 text-right text-slate-700 space-y-1 min-w-0"
           style={metaTextStyle}
         >
-          {contactItems.map(({ icon: Icon, label }, i) => (
-            <div key={i} className="flex items-center justify-end gap-1.5">
-              <span className="truncate">{label}</span>
-              <span style={{ color: accentColor }}>
-                <Icon className="w-3 h-3 shrink-0" />
-              </span>
-            </div>
-          ))}
+          {contactItems.map((item, i) => {
+            const Icon = item.icon;
+            return (
+              <div key={i} className="flex items-start justify-end gap-1.5 min-w-0">
+                {renderContactLabel(item, true, true)}
+                <span style={{ color: accentColor }}>
+                  <Icon className="w-3 h-3 shrink-0 mt-0.5" />
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -2998,10 +3134,10 @@ export const CvRenderer: React.FC<CvRendererProps> = ({
                   </div>
                   {contactItems.length > 0 && (
                     <div className="space-y-1.5 border-t pt-3" style={metaTextStyle}>
-                      {contactItems.map(({ label }, i) => (
-                        <div key={i} className="flex items-start gap-2">
+                      {contactItems.map((item, i) => (
+                        <div key={i} className="flex items-start gap-2 min-w-0">
                           <span className="w-3.5 h-3.5 shrink-0" />
-                          <span className="break-all leading-snug">{label}</span>
+                          {renderContactLabel(item, true)}
                         </div>
                       ))}
                     </div>

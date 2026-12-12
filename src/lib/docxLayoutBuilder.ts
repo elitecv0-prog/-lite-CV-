@@ -12,7 +12,11 @@ import {
   VerticalAlign,
   WidthType,
 } from 'docx';
-import { parseCertificationEntry } from './cvContentRules.ts';
+import {
+  deduplicateEducationAndCertifications,
+  keepCertificationDateTogether,
+  parseCertificationEntry,
+} from './cvContentRules.ts';
 import { computeCvDensity } from './cvDensity.ts';
 import {
   formatCvPeriodForFormat,
@@ -123,7 +127,7 @@ function buildSingleExperienceParagraphs(
   const out: Paragraph[] = [];
   let estTwips = 0;
   const validHighlights = (exp.highlights || []).map((h) => h.trim()).filter(Boolean);
-  const hasMetaLine = Boolean(exp.period || exp.location);
+  const hasMetaLine = Boolean(exp.period?.trim() || exp.location?.trim());
 
   const roleCompanyText = [exp.role, exp.company].filter(Boolean).join(' — ');
   out.push(
@@ -234,7 +238,7 @@ function buildSingleEducationParagraphs(
 ): { paragraphs: Paragraph[]; estTwips: number } {
   const out: Paragraph[] = [];
   let estTwips = 0;
-  const hasDetails = Boolean(edu.period || edu.details);
+  const hasDetails = Boolean(edu.period?.trim() || edu.details?.trim());
   const titleText = [edu.degree, edu.school].filter(Boolean).join(' — ');
 
   out.push(
@@ -574,8 +578,9 @@ function buildMetaParagraphs(
     );
     estTwips += headingTwips;
     const gaugeColor = bodyHex === 'F1F5F9' ? 'E2E8F0' : headingHex;
+    const langCtx: 'fr' | 'en' = headings.languages === 'Languages' ? 'en' : 'fr';
     for (const rawLang of cv.languages) {
-      const { display, dots, hasLevel } = formatLanguageDisplayLabel(rawLang);
+      const { display, dots, hasLevel } = formatLanguageDisplayLabel(rawLang, langCtx);
       const sepIdx = display.indexOf(' — ');
       const langName = sepIdx >= 0 ? display.slice(0, sepIdx) : display;
       const langLevel = sepIdx >= 0 ? display.slice(sepIdx) : '';
@@ -659,7 +664,8 @@ function buildMetaParagraphs(
       const parsed = parseCertificationEntry(cert);
       const titleText = parsed.title || cert;
       const issuerText = parsed.issuer;
-      const dateText = parsed.date ? formatCvPeriodForFormat(parsed.date, cv) : '';
+      const rawDateText = parsed.date ? formatCvPeriodForFormat(parsed.date, cv) : '';
+      const dateText = rawDateText ? keepCertificationDateTogether(rawDateText) : '';
       const hasSubLines = Boolean(issuerText || dateText);
 
       out.push(
@@ -784,10 +790,33 @@ const NO_BORDERS = {
   insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
 };
 
+function formatDocxPhoneNoBreak(phone: string): string {
+  return phone
+    .trim()
+    .split(/(\s*[/|;]\s*)/)
+    .map((part) => {
+      if (/^\s*[/|;]\s*$/.test(part)) {
+        return ` ${part.trim()} `;
+      }
+      return part.trim().replace(/ /g, '\u00A0').replace(/-/g, '\u2011');
+    })
+    .join('');
+}
+
+function formatDocxEmailBreakAtAt(email: string): string {
+  const clean = email.trim();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return clean.replace(/-/g, '\u2011');
+  const local = clean.slice(0, atIdx).replace(/-/g, '\u2011');
+  const domain = clean.slice(atIdx + 1).replace(/-/g, '\u2011');
+  return `${local}@\u200B${domain}`;
+}
+
 export function buildLayoutPreservingDocxDocument(
-  cv: CvData,
+  rawCv: CvData,
   meta: DocxLayoutMeta = {}
 ): Document {
+  const cv = deduplicateEducationAndCertifications(rawCv);
   const accentHex = normalizeHex(meta.accentHex, '1D4ED8');
   const layoutStyle = meta.layoutStyle || 'single-col';
   const font = meta.fontFamily || (cv.fontFamily === 'serif' ? 'Georgia' : 'Calibri');
@@ -813,7 +842,17 @@ export function buildLayoutPreservingDocxDocument(
     lineSpacing: Math.round(density.lineHeight * 240),
   };
 
-  const contacts = [cv.email, cv.phone, cv.location, cv.website].filter(Boolean);
+  const typedContacts: { kind: 'email' | 'phone' | 'location' | 'website'; value: string }[] = [
+    ...(cv.email?.trim()
+      ? [{ kind: 'email' as const, value: formatDocxEmailBreakAtAt(cv.email) }]
+      : []),
+    ...(cv.phone?.trim()
+      ? [{ kind: 'phone' as const, value: formatDocxPhoneNoBreak(cv.phone) }]
+      : []),
+    ...(cv.location?.trim() ? [{ kind: 'location' as const, value: cv.location.trim() }] : []),
+    ...(cv.website?.trim() ? [{ kind: 'website' as const, value: cv.website.trim() }] : []),
+  ];
+  const contacts = typedContacts.map((c) => c.value);
 
   // TWO-COLUMN LEFT OR RIGHT: Wide ~37% sidebar + full-width main continuation after sidebar finishes!
   if (layoutStyle === 'two-col-left' || layoutStyle === 'two-col-right') {
@@ -858,7 +897,7 @@ export function buildLayoutPreservingDocxDocument(
         estimateTextTwips(cv.fullName || '', typo.sidebarNameHp, 240, 22, 0, sc(50, spacingScale)) +
         estimateTextTwips(cv.headline || '', typo.headlineHp, 240, 28, 0, sc(110, spacingScale));
 
-      if (contacts.length > 0) {
+      if (typedContacts.length > 0) {
         sidebarChildren.push(
           buildSectionHeading(
             headings.contact,
@@ -870,14 +909,23 @@ export function buildLayoutPreservingDocxDocument(
           )
         );
         sidebarTwips += sc(180, spacingScale) + sc(75, spacingScale) + 280;
-        for (const c of contacts) {
+        for (const c of typedContacts) {
+          const contactHp =
+            c.kind === 'email'
+              ? Math.max(14, typo.metaHp - (c.value.length > 26 ? 3 : 2))
+              : c.kind === 'phone'
+              ? Math.max(14, typo.metaHp - (c.value.length > 18 ? 3 : 2))
+              : c.kind === 'website'
+              ? Math.max(14, typo.metaHp - 2)
+              : typo.metaHp;
           sidebarChildren.push(
             new Paragraph({
+              keepLines: true,
               spacing: { after: sc(35, spacingScale) },
-              children: [new TextRun({ text: c, size: typo.metaHp, color: sbBodyHex, font })],
+              children: [new TextRun({ text: c.value, size: contactHp, color: sbBodyHex, font })],
             })
           );
-          sidebarTwips += estimateTextTwips(c, typo.metaHp, 240, 32, 0, sc(35, spacingScale));
+          sidebarTwips += estimateTextTwips(c.value, contactHp, 240, 32, 0, sc(35, spacingScale));
         }
       }
     }

@@ -25,7 +25,10 @@ import {
   translateAuthErrorFr,
 } from '../lib/auth';
 import { APP_VERSION } from '../lib/appVersion';
-import { stripImportedBulletPrefix } from '../lib/cvContentRules';
+import {
+  deduplicateEducationAndCertifications,
+  stripImportedBulletPrefix,
+} from '../lib/cvContentRules';
 import { normalizeCvFontSize } from '../lib/cvDensity';
 import { fileToBase64 } from '../lib/exportCv';
 import {
@@ -654,54 +657,57 @@ function normalizeImportedCv(raw: Partial<CvData> | undefined): CvData {
         .filter((s) => s.name && s.level > 0 && s.level <= 100)
     : [];
 
-  return {
-    fullName: cleanImportedText(src.fullName),
-    headline: cleanImportedText(src.headline),
-    email: cleanImportedText(src.email),
-    phone: cleanImportedText(src.phone),
-    location: cleanImportedText(src.location),
-    website: cleanImportedText(src.website),
-    fontFamily: src.fontFamily || 'sans',
-    fontSize: normalizeCvFontSize(src.fontSize, src),
-    summary: cleanImportedText(src.summary),
-    experiences: Array.isArray(src.experiences)
-      ? src.experiences
-          .map((e) => ({
-            role: cleanImportedText(e?.role),
-            company: cleanImportedText(e?.company),
-            period: cleanImportedText(e?.period),
-            location: cleanImportedText(e?.location),
-            highlights: cleanImportedArray(e?.highlights),
-          }))
-          .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
-      : [],
-    education: Array.isArray(src.education)
-      ? src.education
-          .map((ed) => ({
-            degree: cleanImportedText(ed?.degree),
-            school: cleanImportedText(ed?.school),
-            period: cleanImportedText(ed?.period),
-            details: cleanImportedText(ed?.details),
-          }))
-          .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
-      : [],
-    skills,
-    ...(validSkillLevels.length > 0 ? { skillLevels: validSkillLevels } : {}),
-    qualities: cleanImportedArray(src.qualities),
-    languages: cleanImportedArray(src.languages),
-    certifications: cleanImportedArray(src.certifications),
-    projects: Array.isArray(src.projects)
-      ? src.projects
-          .map((p) => ({
-            title: cleanImportedText(p?.title),
-            role: cleanImportedText(p?.role),
-            period: cleanImportedText(p?.period),
-            description: cleanImportedText(p?.description),
-          }))
-          .filter((p) => p.title || p.role || p.period || p.description)
-      : [],
-    interests: cleanImportedArray(src.interests),
-  };
+  return deduplicateEducationAndCertifications(
+    {
+      fullName: cleanImportedText(src.fullName),
+      headline: cleanImportedText(src.headline),
+      email: cleanImportedText(src.email),
+      phone: cleanImportedText(src.phone),
+      location: cleanImportedText(src.location),
+      website: cleanImportedText(src.website),
+      fontFamily: src.fontFamily || 'sans',
+      fontSize: normalizeCvFontSize(src.fontSize, src),
+      summary: cleanImportedText(src.summary),
+      experiences: Array.isArray(src.experiences)
+        ? src.experiences
+            .map((e) => ({
+              role: cleanImportedText(e?.role),
+              company: cleanImportedText(e?.company),
+              period: cleanImportedText(e?.period),
+              location: cleanImportedText(e?.location),
+              highlights: cleanImportedArray(e?.highlights),
+            }))
+            .filter((e) => e.role || e.company || e.period || e.location || e.highlights.length > 0)
+        : [],
+      education: Array.isArray(src.education)
+        ? src.education
+            .map((ed) => ({
+              degree: cleanImportedText(ed?.degree),
+              school: cleanImportedText(ed?.school),
+              period: cleanImportedText(ed?.period),
+              details: cleanImportedText(ed?.details),
+            }))
+            .filter((ed) => ed.degree || ed.school || ed.period || ed.details)
+        : [],
+      skills,
+      ...(validSkillLevels.length > 0 ? { skillLevels: validSkillLevels } : {}),
+      qualities: cleanImportedArray(src.qualities),
+      languages: cleanImportedArray(src.languages),
+      certifications: cleanImportedArray(src.certifications),
+      projects: Array.isArray(src.projects)
+        ? src.projects
+            .map((p) => ({
+              title: cleanImportedText(p?.title),
+              role: cleanImportedText(p?.role),
+              period: cleanImportedText(p?.period),
+              description: cleanImportedText(p?.description),
+            }))
+            .filter((p) => p.title || p.role || p.period || p.description)
+        : [],
+      interests: cleanImportedArray(src.interests),
+    },
+    { classifyShortCourses: true }
+  );
 }
 
 /* -------------------- SHARE APP MODAL -------------------- */

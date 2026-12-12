@@ -183,6 +183,24 @@ const EN_MONTH_SHORT = [
   'Dec',
 ];
 
+const EN_MONTH_TO_SHORT: [RegExp, string][] = [
+  [/\bjanuary\b|\bjan\.?/gi, 'Jan'],
+  [/\bfebruary\b|\bfeb\.?/gi, 'Feb'],
+  [/\bmarch\b|\bmar\.?/gi, 'Mar'],
+  [/\bapril\b|\bapr\.?/gi, 'Apr'],
+  [/\bmay\b/gi, 'May'],
+  [/\bjune\b|\bjun\.?/gi, 'Jun'],
+  [/\bjuly\b|\bjul\.?/gi, 'Jul'],
+  [/\baugust\b|\baug\.?/gi, 'Aug'],
+  [/\bseptember\b|\bsept\.?|\bsep\.?/gi, 'Sep'],
+  [/\boctober\b|\boct\.?/gi, 'Oct'],
+  [/\bnovember\b|\bnov\.?/gi, 'Nov'],
+  [/\bdecember\b|\bdec\.?/gi, 'Dec'],
+];
+
+const ALL_MONTH_NAMES_SRC =
+  '(?:janvier|janv\\.?|f[eé]vrier|f[eé]vr\\.?|mars|avril|avr\\.?|mai|juin|juillet|juil\\.?|ao[uû]t|septembre|sept\\.?|octobre|oct\\.?|novembre|nov\\.?|d[eé]cembre|d[eé]c\\.?|january|jan\\.?|february|feb\\.?|march|mar\\.?|april|apr\\.?|may|june|jun\\.?|july|jul\\.?|august|aug\\.?|september|sep\\.?|october|oct\\.?|november|nov\\.?|december|dec\\.?)';
+
 const FR_CA_MONTH_SHORT = [
   'Janv.',
   'Févr.',
@@ -222,20 +240,73 @@ export function formatCvPeriodForFormat(period: string, cv?: Partial<CvData> | n
 
   let formatted = raw;
   if (meta.headingLanguage === 'en') {
-    formatted = formatted.replace(/\b(\d{1,2})\/(\d{4})\b/g, (_m, mm, yyyy) => {
+    // 1. Strip leading "De " / "From " only when introducing a range ("De Oct 2022 à ...")
+    formatted = formatted.replace(/^\s*(?:de|from)\s+(?=.+?\s+(?:[àa]|au|to|[-–—])\s+)/i, '');
+
+    // 2. Strip day from ISO dates: YYYY-MM-DD or YYYY/MM/DD -> Mon YYYY
+    formatted = formatted.replace(/\b((?:19|20)\d{2})[\/\-.](\d{1,2})[\/\-.](\d{1,2})\b/g, (m, yyyy, mm, dd) => {
+      const mNum = Number(mm);
+      const dNum = Number(dd);
+      if (mNum >= 1 && mNum <= 12 && dNum >= 1 && dNum <= 31) {
+        return `${EN_MONTH_SHORT[mNum - 1]} ${yyyy}`;
+      }
+      return m;
+    });
+
+    // 3. Strip day from DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY -> Mon YYYY (without ever altering month/year)
+    formatted = formatted.replace(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.]((?:19|20)\d{2})\b/g, (m, p1, p2, yyyy) => {
+      const n1 = Number(p1);
+      const n2 = Number(p2);
+      if (n2 >= 1 && n2 <= 12 && n1 >= 1 && n1 <= 31) {
+        return `${EN_MONTH_SHORT[n2 - 1]} ${yyyy}`;
+      }
+      if (n1 >= 1 && n1 <= 12 && n2 > 12 && n2 <= 31) {
+        return `${EN_MONTH_SHORT[n1 - 1]} ${yyyy}`;
+      }
+      return m;
+    });
+
+    // 4. Convert MM/YYYY or MM-YYYY -> Mon YYYY
+    formatted = formatted.replace(/\b(\d{1,2})[\/.](\d{4})\b/g, (_m, mm, yyyy) => {
       const idx = Number(mm) - 1;
       if (idx >= 0 && idx < 12) return `${EN_MONTH_SHORT[idx]} ${yyyy}`;
       return `${mm}/${yyyy}`;
     });
+
+    // 5. Strip day from "15 octobre 2022", "1er janvier 2020", "15th October 2022" -> "octobre 2022"
+    formatted = formatted.replace(
+      new RegExp(`\\b\\d{1,2}(?:er|ere|st|nd|rd|th)?\\s+(${ALL_MONTH_NAMES_SRC})\\b`, 'gi'),
+      '$1'
+    );
+
+    // 6. Strip day from "October 15, 2022" / "Oct. 15 2022" -> "October 2022"
+    formatted = formatted.replace(
+      new RegExp(`\\b(${ALL_MONTH_NAMES_SRC})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+((?:19|20)\\d{2})\\b`, 'gi'),
+      '$1 $2'
+    );
+
+    // 7. Convert French and full English month names to standard 3-letter Mon
     for (const [rx, enName] of FR_MONTH_TO_EN) {
       formatted = formatted.replace(rx, enName);
     }
+    for (const [rx, enName] of EN_MONTH_TO_SHORT) {
+      formatted = formatted.replace(rx, enName);
+    }
+
+    // 8. Clean up trailing punctuation on abbreviated months (e.g. "Oct. 2022" -> "Oct 2022")
     formatted = formatted.replace(
-      /\b(pr[eé]sent|aujourd'?hui|en\s+cours|actuel(lement)?|[àa]\s+ce\s+jour)\b/gi,
+      /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.(\s+)/g,
+      '$1$2'
+    );
+
+    // 9. Translate ongoing markers & range connectors without inventing missing dates
+    formatted = formatted.replace(
+      /\b(pr[eé]sent|present|aujourd['’]?hui|en\s+cours|actuel(?:lement)?|[àa]\s+ce\s+jour|current(?:ly)?|ongoing|now)\b/gi,
       'Present'
     );
     formatted = formatted.replace(/\bdepuis\s+/gi, 'Since ');
-    return formatted.replace(/\s*[-–—]\s*/g, ' – ');
+    formatted = formatted.replace(/\s+(?:au|[àa]|to)\s+/gi, ' – ');
+    return formatted.replace(/\s*[-–—]\s*/g, ' – ').replace(/\s{2,}/g, ' ').trim();
   }
 
   // Canada (FR)

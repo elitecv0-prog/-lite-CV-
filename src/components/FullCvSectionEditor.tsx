@@ -43,6 +43,14 @@ function splitListText(raw: string): string[] {
     .filter(Boolean);
 }
 
+function splitCertificationsDraftText(raw: string): string[] {
+  const hasNewlines = raw.includes('\n');
+  return raw
+    .split(hasNewlines ? /\n/ : /,/)
+    .map((s) => stripImportedBulletPrefix(s))
+    .filter(Boolean);
+}
+
 export const FullCvSectionEditor: React.FC<FullCvSectionEditorProps> = ({
   cv,
   onChange,
@@ -1146,7 +1154,7 @@ export const FullCvSectionEditor: React.FC<FullCvSectionEditorProps> = ({
                       onClick={() => {
                         onChange({
                           ...cv,
-                          certifications: splitListText(certsDraftText),
+                          certifications: splitCertificationsDraftText(certsDraftText),
                         });
                         setEditingSection(null);
                         flashLocalSaved();

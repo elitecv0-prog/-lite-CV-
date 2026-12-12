@@ -26,6 +26,22 @@ interface EnglishTranslationModalProps {
 
 type EnglishTargetKey = 'canada_en' | 'usa_en' | 'uk_europe_en';
 
+export function resolveInitialEnglishTarget(
+  sourceCv: Partial<CvData>,
+  existingEnglishCv?: Partial<CvData> | null
+): EnglishTargetKey {
+  if (existingEnglishCv?.cvFormat === 'canada') return 'canada_en';
+  if (existingEnglishCv?.internationalZone === 'usa') return 'usa_en';
+  if (existingEnglishCv?.cvFormat === 'international_en') return 'uk_europe_en';
+
+  if (sourceCv.cvFormat === 'canada') return 'canada_en';
+  if (sourceCv.cvFormat === 'international_en') {
+    return sourceCv.internationalZone === 'usa' ? 'usa_en' : 'uk_europe_en';
+  }
+  // France / Afrique (A4) defaults to UK / Europe (A4) or Canada (never USA by default)
+  return sourceCv.pageFormat === 'letter' ? 'canada_en' : 'uk_europe_en';
+}
+
 export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = ({
   open,
   sourceCv,
@@ -35,16 +51,9 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
   onClose,
   onApplyEnglishCv,
 }) => {
-  const [target, setTarget] = useState<EnglishTargetKey>(() => {
-    if (existingEnglishCv?.cvFormat === 'canada') return 'canada_en';
-    if (existingEnglishCv?.internationalZone === 'usa') return 'usa_en';
-    if (existingEnglishCv?.cvFormat === 'international_en') return 'uk_europe_en';
-    return sourceCv.cvFormat === 'international_en'
-      ? sourceCv.internationalZone === 'usa'
-        ? 'usa_en'
-        : 'uk_europe_en'
-      : 'canada_en';
-  });
+  const [target, setTarget] = useState<EnglishTargetKey>(() =>
+    resolveInitialEnglishTarget(sourceCv, existingEnglishCv)
+  );
   const [draft, setDraft] = useState<CvData | null>(existingEnglishCv || null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -52,15 +61,13 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
   useEffect(() => {
     if (!open) return;
     setError('');
+    setTarget(resolveInitialEnglishTarget(sourceCv, existingEnglishCv));
     if (existingEnglishCv) {
       setDraft(existingEnglishCv);
-      if (existingEnglishCv.cvFormat === 'canada') setTarget('canada_en');
-      else if (existingEnglishCv.internationalZone === 'usa') setTarget('usa_en');
-      else setTarget('uk_europe_en');
     } else {
       setDraft(null);
     }
-  }, [open, existingEnglishCv]);
+  }, [open, existingEnglishCv, sourceCv.cvFormat, sourceCv.internationalZone, sourceCv.pageFormat]);
 
   if (!open) return null;
 
@@ -350,12 +357,23 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#475569] mb-1">
-                    Email / Phone
+                    Email
                   </label>
                   <input
                     type="text"
                     value={draft.email}
                     onChange={(e) => setDraft({ ...draft, email: e.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-[#0F172A]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                    Phone
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.phone}
+                    onChange={(e) => setDraft({ ...draft, phone: e.target.value })}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-[#0F172A]"
                   />
                 </div>
@@ -574,16 +592,16 @@ export const EnglishTranslationModal: React.FC<EnglishTranslationModalProps> = (
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#475569] mb-1">
-                    Certifications (comma separated)
+                    Certifications (one per line)
                   </label>
-                  <input
-                    type="text"
-                    value={(draft.certifications || []).join(', ')}
+                  <textarea
+                    rows={2}
+                    value={(draft.certifications || []).join('\n')}
                     onChange={(e) =>
                       setDraft({
                         ...draft,
                         certifications: e.target.value
-                          .split(',')
+                          .split('\n')
                           .map((s) => s.trim())
                           .filter(Boolean),
                       })

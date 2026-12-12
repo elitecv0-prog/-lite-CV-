@@ -16,6 +16,7 @@ import {
   deduplicateEducationAndCertifications,
   stripImportedBulletPrefix,
 } from './src/lib/cvContentRules.ts';
+import { postProcessTranslatedCv } from './src/lib/cvTranslationRules.ts';
 import { normalizeCvFontSize } from './src/lib/cvDensity.ts';
 import { DEFAULT_OFFERS } from './src/data/templates.ts';
 import {
@@ -1404,8 +1405,8 @@ async function startServer() {
         '- N’utilise JAMAIS de valeurs bouche-trou (« Non précisé », « N/A », « Candidat », « À compléter », « Inconnu ») : retourne null.',
         '- Langues : recopie uniquement ce qui est écrit dans le document. Si aucun niveau n’est écrit (ex : « Français, Anglais »), retourne [« Français », « Anglais »] SANS ajouter de niveau (ni A1..C2, ni Courant). N’inclus un niveau que s’il figure explicitement dans le document.',
         '- Compétences : mets la liste exacte des compétences écrites dans « skills ». Laisse « skillLevels » vide ([]), SAUF si le document affiche explicitement un pourcentage ou une note chiffrée (ex : « Excel 85% »).',
-        '- Éducation vs Certifications (ZÉRO DOUBLON) : les diplômes scolaires et universitaires (Bac, BTS, DUT, Licence, Master, MBA, Doctorat, diplôme d’ingénieur…) vont dans « education » ; les formations courtes, ateliers, séminaires, bootcamps, habilitations et attestations/certificats vont dans « certifications ». Un élément figurant dans « certifications » ne doit JAMAIS être répété dans « education ».',
-        '- Nombres inchangés : ne modifie JAMAIS les nombres ni leur formatage (écris par exemple « 5 ans » et jamais « 05 ans »).',
+        '- Éducation vs Certifications (ZÉRO DOUBLON) : les diplômes scolaires et universitaires (Certificat d’études primaires, CEP, CEPE, BEPC, Brevet, Baccalauréat, Bac, BTS, DUT, Licence, Master, MBA, Doctorat, diplôme d’ingénieur…) vont TOUJOURS dans « education », JAMAIS dans « certifications » (même si leur intitulé contient « Certificat »). Les certifications professionnelles, formations courtes, ateliers, séminaires, bootcamps, habilitations et attestations vont dans « certifications », une seule fois chacune avec la version la plus complète (titre, organisme, date) — ne garde jamais une version courte en plus d’une version détaillée. Un élément figurant dans « certifications » ne doit JAMAIS être répété dans « education ».',
+        '- Nombres strictement tels quels : recopie exactement les nombres tels qu’ils sont écrits dans le document (garde « 5 ans » si le document écrit « 5 ans », et garde « 05 » si le document écrit « 05 », sans ajouter ni supprimer de zéro).',
         '- CV longs (plusieurs pages) : lis intégralement toutes les pages et extrais toutes les expériences, formations, compétences, langues, certifications et projets sans résumer ni omettre.',
         '- Texte illisible ou vide : si le document est flou, vide, corrompu, protégé ou ne contient pas de texte lisible d’un CV, mets readable = false, explique clairement la raison en français dans unreadableReason, et laisse cvData vide (null / []).',
         'Réponds uniquement en JSON strict selon le schéma.',
@@ -1608,7 +1609,7 @@ async function startServer() {
           },
           config: {
             systemInstruction:
-              'Tu es un expert en conversion fidèle PDF vers Word. Recopie exactement ce qui est écrit dans le document sans rien résumer ni inventer, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts (ex : « 5 ans »). Si une information est absente, retourne null.',
+              'Tu es un expert en conversion fidèle PDF vers Word. Recopie exactement ce qui est écrit dans le document sans rien résumer ni inventer, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts tels qu’écrits (garde « 5 ans » ou « 05 » sans ajouter ni retirer de zéro). Les diplômes scolaires (Certificat d’études primaires, BEPC, Baccalauréat, Licence…) vont toujours dans « education », jamais dans « certifications ». Chaque certification n’apparaît qu’une seule fois dans sa version la plus complète. Si une information est absente, retourne null.',
             responseMimeType: 'application/json',
             responseSchema: pdfLayoutExtractionSchema,
             seed: 0,
@@ -1658,7 +1659,7 @@ async function startServer() {
           contents: `Voici le contenu texte intégral extrait du CV Word (${fileName || 'cv.docx'}):\n\n${extractedText.slice(0, 120000)}`,
           config: {
             systemInstruction:
-              'Tu es un extracteur strict de CV. Recopie uniquement ce qui est écrit dans le document sans rien inventer ni ajouter, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts (ex : « 5 ans »). Si une information est absente, retourne null.',
+              'Tu es un extracteur strict de CV. Recopie uniquement ce qui est écrit dans le document sans rien inventer ni ajouter, en conservant strictement le premier caractère de chaque ligne/puce (une lettre comme « I » dans « Identifier, évaluer et prévenir les risques » n’est JAMAIS une puce ; seuls •, -, –, —, *, ·, ▪, ➢, ✓ et « 1. » / « 1) » sont des puces), les espaces du nom complet et les nombres exacts tels qu’écrits (garde « 5 ans » ou « 05 » sans ajouter ni retirer de zéro). Les diplômes scolaires (Certificat d’études primaires, BEPC, Baccalauréat, Licence…) vont toujours dans « education », jamais dans « certifications ». Chaque certification n’apparaît qu’une seule fois dans sa version la plus complète. Si une information est absente, retourne null.',
             responseMimeType: 'application/json',
             responseSchema: cvDataSchema,
             seed: 0,
@@ -2370,10 +2371,10 @@ async function startServer() {
       const resolvedContext = context || targetRole || '';
 
       const systemInstruction = isEnglishTarget
-        ? 'You are an expert North American and international English resume writer. Rewrite and polish the provided resume text so it is concise, ATS-friendly, impact-driven, and starts experience bullet points with strong action verbs while keeping every user-provided metric and number intact (never pad numbers with leading zeros, e.g. write "5 years" never "05 years"). NEVER invent experiences, metrics, diplomas, or companies. Preserve the exact input format (line-separated bullets or comma-separated list). Return JSON with improvedText.'
+        ? 'You are an expert North American and international English resume writer. Rewrite and polish the provided resume text so it is concise, ATS-friendly, impact-driven, and starts experience bullet points with strong action verbs while keeping every user-provided metric and number exactly as written (never add or remove leading zeros: keep "5 years" as "5 years" and "05" as "05"). NEVER invent experiences, metrics, diplomas, or companies. Preserve the exact input format (line-separated bullets or comma-separated list). Return JSON with improvedText.'
         : isCanadaFr
-        ? "Tu es un rédacteur expert de CV professionnels pour le Canada francophone. Reformule et améliore le texte fourni pour qu'il soit clair, compatible ATS, orienté résultats et qu'il commence les points d'expérience par des verbes d'action précis, sans inventer de fausses données ni de chiffres. Ne modifie jamais les nombres (écris « 5 ans » et jamais « 05 ans »). Garde exactement le même format (liste par sauts de ligne ou par virgules). Réponds uniquement en JSON."
-        : "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Ne modifie jamais les nombres (écris « 5 ans » et jamais « 05 ans »). Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.";
+        ? "Tu es un rédacteur expert de CV professionnels pour le Canada francophone. Reformule et améliore le texte fourni pour qu'il soit clair, compatible ATS, orienté résultats et qu'il commence les points d'expérience par des verbes d'action précis, sans inventer de fausses données ni de chiffres. Garde tous les nombres strictement tels qu'écrits par le client (garde « 5 ans » tel quel et « 05 » tel quel, sans ajouter ni retirer de zéro). Garde exactement le même format (liste par sauts de ligne ou par virgules). Réponds uniquement en JSON."
+        : "Tu es un rédacteur expert de CV professionnels francophones. Reformule et améliore le texte fourni pour qu'il soit clair, percutant, orienté résultats et compatible ATS, sans inventer de fausses données. Garde tous les nombres strictement tels qu'écrits par le client (garde « 5 ans » tel quel et « 05 » tel quel, sans ajouter ni retirer de zéro). Garde le même format (si c'est une liste séparée par des sauts de ligne ou des virgules, conserve la structure). Réponds uniquement avec le texte amélioré en JSON.";
 
       const ai = getAiClient();
       const result = await runAiJsonWithRetryAndFallback<{ improvedText?: string }>({
@@ -2454,16 +2455,21 @@ async function startServer() {
         }\n\nSource CV JSON:\n${JSON.stringify(sourcePayload).slice(0, 22000)}`,
         systemInstruction: [
           'You are a senior bilingual (French -> English) executive resume translator specializing in Canadian, US, UK, and international ATS resumes.',
-          'STRICT HONESTY & FIDELITY RULES (ZERO INVENTION):',
+          'STRICT HONESTY & FIDELITY RULES (ZERO INVENTION, ZERO OMISSION):',
           '- Translate ONLY the information present in the source CV into natural, idiomatic professional English.',
-          '- NEVER invent any experience, job title, company, diploma, certification, number, percentage, or metric that is not in the source CV.',
-          '- Keep company names, school names, and proper nouns intact.',
-          '- NEVER alter or zero-pad numbers (e.g. write "5 years", never "05 years").',
-          '- Keep school/university degrees in "education" and short trainings/certificates/attestations in "certifications", NEVER repeating any certification item inside "education".',
+          '- NEVER invent any experience, job title, company, diploma, certification, location, contact, language level, number, percentage, or metric that is not in the source CV.',
+          '- NEVER omit any experience, education, project, skill, quality, certification, interest, language, email, or phone number.',
+          '- PROPER NOUNS: Copy fullName, company names, school names, locations (city/country), and project titles EXACTLY as in the source CV, preserving spaces and capitalization verbatim.',
+          '- CONTACT: Keep email, website, and ALL phone numbers verbatim as in the source CV.',
+          '- UPPERCASE JOB TITLES: If headline or experience role is in ALL CAPS (e.g. "SUPERVISEUR HSE"), convert to normal Title Case (e.g. "HSE Supervisor"), while keeping acronyms (HSE, ISO, PDF, QHSE, IT, HR, ATS, PMP, ERP, SQL, B2B, etc.) in UPPERCASE.',
+          '- DATES: Format dates as "Mon YYYY – Mon YYYY" (e.g., "Oct 2022 – Present") for Canada, USA, and UK / Europe. Remove day numbers (e.g., "15 octobre 2022" -> "Oct 2022"). NEVER change the month or year from the source CV. If a date is incomplete (e.g. "2021" or "Octobre"), keep it as-is without inventing a month or year.',
+          '- LANGUAGES: Keep the exact same languages and preserve the exact proficiency levels chosen by the candidate (translated faithfully to their exact English CEFR equivalent, never upgrading, downgrading, or inventing a level).',
+          "- NEVER alter, zero-pad, or strip zeros from metrics/numbers (keep \"5 years\" as \"5 years\", keep \"05\" as \"05\").",
+          "- Keep school/university degrees (Certificat d'études primaires, BEPC, Baccalauréat, BTS, Licence, Master) in \"education\" and short trainings/certificates/attestations in \"certifications\", keeping only the most complete version of each certification and NEVER repeating any certification item inside \"education\".",
           "- For local francophone diplomas (e.g. BTS, Licence, Master, BAC), keep the original degree title and add a brief parenthetical English equivalent if clear (e.g., \"Licence en Gestion (Bachelor's degree equivalent)\").",
-          '- Format all period strings cleanly in English (e.g., "Jan 2022 – Present", "2019 – 2021").',
           '- Rewrite experience highlight bullets so each begins with a strong English action verb while keeping 100% of the candidate’s real facts and metrics.',
-          '- If a source field or list is empty, return empty string or empty array.',
+          '- If a source field or list is empty (e.g. location, website, projects), return empty string "" or empty array [] — NEVER write "N/A", "None", or "Location".',
+          '- Return the EXACT same item count and order for experiences, education, projects, and languages.',
           'Return strict JSON matching the schema.',
         ].join('\n'),
         schema: {
@@ -2538,57 +2544,20 @@ async function startServer() {
         logTag: '[translate-cv]',
       });
 
-      const translatedCv: CvData = deduplicateEducationAndCertifications(
+      const translatedCv: CvData = postProcessTranslatedCv(
         {
-          fullName: cleanNullableString(rawTranslated.fullName) || sourcePayload.fullName,
-          headline: cleanNullableString(rawTranslated.headline) || sourcePayload.headline,
-          email: sourcePayload.email || cleanNullableString(rawTranslated.email),
-          phone: sourcePayload.phone || cleanNullableString(rawTranslated.phone),
-          location: cleanNullableString(rawTranslated.location) || sourcePayload.location,
-          website: sourcePayload.website || cleanNullableString(rawTranslated.website),
-          fontFamily: cvData.fontFamily || 'sans',
-          fontSize: normalizeCvFontSize(
-            cvData.fontSize && cvData.fontSize !== 12 ? cvData.fontSize : 11,
-            { cvFormat: resolvedFormat }
-          ),
-          cvFormat: resolvedFormat,
-          cvLanguage: 'en',
-          englishTranslationValidated: true,
-          ...(resolvedZone ? { internationalZone: resolvedZone } : {}),
-          pageFormat: resolvedPageFormat,
-          summary: cleanNullableString(rawTranslated.summary),
-          experiences: Array.isArray(rawTranslated.experiences)
-            ? rawTranslated.experiences.map((e) => ({
-                role: cleanNullableString(e?.role),
-                company: cleanNullableString(e?.company),
-                period: cleanNullableString(e?.period),
-                location: cleanNullableString(e?.location),
-                highlights: cleanStringArray(e?.highlights),
-              }))
-            : [],
-          education: Array.isArray(rawTranslated.education)
-            ? rawTranslated.education.map((ed) => ({
-                degree: cleanNullableString(ed?.degree),
-                school: cleanNullableString(ed?.school),
-                period: cleanNullableString(ed?.period),
-                details: cleanNullableString(ed?.details),
-              }))
-            : [],
-          skills: cleanStringArray(rawTranslated.skills),
-          qualities: cleanStringArray(rawTranslated.qualities),
-          languages: cleanStringArray(rawTranslated.languages),
-          certifications: cleanStringArray(rawTranslated.certifications),
-          projects: Array.isArray(rawTranslated.projects)
-            ? rawTranslated.projects.map((p) => ({
-                title: cleanNullableString(p?.title),
-                role: cleanNullableString(p?.role),
-                period: cleanNullableString(p?.period),
-                description: cleanNullableString(p?.description),
-              }))
-            : [],
-          interests: cleanStringArray(rawTranslated.interests),
+          ...sourcePayload,
+          fontFamily: cvData.fontFamily,
+          fontSize: cvData.fontSize,
+          cvFormat: cvData.cvFormat,
+          cvLanguage: cvData.cvLanguage,
+          internationalZone: cvData.internationalZone,
         },
-        { classifyShortCourses: true }
+        rawTranslated,
+        {
+          targetFormat: resolvedFormat,
+          targetZone: resolvedZone,
+        }
       );
 
       res.json({ translatedCv });
