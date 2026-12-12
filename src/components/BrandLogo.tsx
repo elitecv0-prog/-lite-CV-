@@ -20,25 +20,25 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   className = '',
 }) => {
   const useLarge = size === 'lg' || size === 'xl';
-  const src = useLarge ? '/brand/logo-elite-cv-192.png' : '/brand/logo-elite-cv-96.png';
+  const src = useLarge ? '/brand/logo-elite-cv-192.png?v=3' : '/brand/logo-elite-cv-96.png?v=3';
   const srcSet = useLarge
-    ? '/brand/logo-elite-cv-192.png 1x, /brand/logo-elite-cv-512.png 2x'
-    : '/brand/logo-elite-cv-96.png 1x, /brand/logo-elite-cv-192.png 2x';
+    ? '/brand/logo-elite-cv-192.png?v=3 1x, /brand/logo-elite-cv-512.png?v=3 2x'
+    : '/brand/logo-elite-cv-96.png?v=3 1x, /brand/logo-elite-cv-192.png?v=3 2x';
 
   const frameClass =
     variant === 'dark'
-      ? 'bg-white ring-2 ring-white/25 shadow-sm'
-      : 'bg-white border border-slate-200/90 shadow-2xs';
+      ? 'bg-black ring-1 ring-[#C9A24D]/55 shadow-sm'
+      : 'bg-black border border-[#C9A24D]/50 shadow-2xs';
 
   return (
     <span
-      className={`inline-flex items-center justify-center rounded-full overflow-hidden shrink-0 p-[2px] ${frameClass} ${SIZE_CLASSES[size]} ${className}`}
+      className={`inline-flex items-center justify-center rounded-xl overflow-hidden shrink-0 p-[2px] ${frameClass} ${SIZE_CLASSES[size]} ${className}`}
     >
       <img
         src={src}
         srcSet={srcSet}
         alt="Logo Elite CV"
-        className="w-full h-full object-contain rounded-full select-none"
+        className="w-full h-full object-contain rounded-[10px] select-none"
         draggable={false}
       />
     </span>

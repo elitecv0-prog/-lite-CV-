@@ -1,11 +1,11 @@
-const SW_VERSION = '1.0.4';
+const SW_VERSION = '1.0.5';
 const CACHE_NAME = `elite-cv-${SW_VERSION}`;
 const STATIC_ASSETS = [
-  '/brand/logo-elite-cv-96.png',
-  '/brand/logo-elite-cv-192.png?v=2',
-  '/brand/logo-elite-cv-512.png?v=2',
-  '/apple-touch-icon.png?v=2',
-  '/favicon-48x48.png?v=2',
+  '/brand/logo-elite-cv-96.png?v=3',
+  '/brand/logo-elite-cv-192.png?v=3',
+  '/brand/logo-elite-cv-512.png?v=3',
+  '/apple-touch-icon.png?v=3',
+  '/favicon-48x48.png?v=3',
 ];
 
 self.addEventListener('install', (event) => {
